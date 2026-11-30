@@ -146,7 +146,8 @@ class FlavorTests(unittest.TestCase):
             {"port": 80}, {"port": "8742"}, {"port": True}, {"name": "Bad Name"}, {"app_dir": "/opt/../etc"},
             {"updates": {"source": "ftp"}}, {"updates": {"source": "github", "repo": "nope"}},
             {"addons": ["xmrig", "xmrig"]}, {"addons": ["../evil"]}, {"console": {"allowed": False, "default": "on"}},
-            {"product": ""},
+            {"product": ""}, {"settings_prefix": "mindful_"}, {"settings_prefix": "NO_UNDERSCORE"},
+            {"settings_prefix": None},
         ]
         for change in broken:
             with self.subTest(change=change), self.assertRaises(engine_flavor.FlavorError) as caught:
@@ -317,6 +318,109 @@ class ReporterUsesAddonsTests(unittest.TestCase):
             done = subprocess.run([sys.executable, "-I", "-c", check, str(installed)], cwd="/", capture_output=True, text=True)
             self.assertEqual(done.stdout.strip(), "['ups-nut', 'xmrig']", done.stderr)
             self.assertEqual(done.stderr, "")
+
+
+class HubUsesFlavorTests(unittest.TestCase):
+    """The hub takes its name, command, settings names, port and update address from the flavor (doc 22, Step 1)."""
+
+    def test_the_hub_read_the_mindfulfleet_flavor(self):
+        flavor = engine_flavor.load_flavor(ROOT / "flavors" / "mindfulfleet")
+        self.assertEqual(hub.FLAVOR, flavor)  # From the folder, not the built-in fallback (which has no words)
+        self.assertEqual((hub.PRODUCT, hub.COMMAND, hub.SETTINGS_PREFIX), ("MindfulFleet", "mindful-fleet", "MINDFUL_FLEET_"))
+        self.assertEqual((hub.SETTINGS_FILE, hub.HUB_SERVICE), ("/etc/mindful-fleet/hub.env", "mindful-fleet-hub"))
+
+    def test_built_in_values_equal_the_flavor_so_nothing_changes_on_a_pi(self):
+        flavor = engine_flavor.load_flavor(ROOT / "flavors" / "mindfulfleet")
+        for key, value in hub.BUILT_IN_FLAVOR.items():
+            with self.subTest(key=key):
+                self.assertEqual(flavor[key], value)
+
+    def test_words_on_screen_and_in_messages_are_unchanged(self):
+        self.assertEqual(hub.NEEDS_PLUS, "History is part of MindfulFleet Plus.")
+        self.assertEqual(hub.NEEDS_PRO, "Exporting History is part of MindfulFleet Pro.")
+        self.assertIn("add it to MINDFUL_FLEET_ALLOWED_HOSTS in /etc/mindful-fleet/hub.env", hub.HOST_REFUSED)
+        self.assertIn("sudo systemctl restart mindful-fleet-hub", hub.HOST_REFUSED)
+        self.assertEqual(hub.RELEASE_VERSION_URL,
+                         "https://raw.githubusercontent.com/MindfulTechSupport/mindfulfleet/release/VERSION")
+        with unittest.mock.patch.dict("os.environ", {"MINDFUL_FLEET_PORT": "9000"}, clear=False):
+            self.assertEqual(hub.setting("PORT"), "9000")
+
+    def test_missing_or_broken_flavor_keeps_the_built_in_values_with_a_plain_message(self):
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch("sys.stderr") as err:
+            self.assertEqual(hub.load_hub_flavor(Path(folder)), hub.BUILT_IN_FLAVOR)
+            said = "".join(call.args[0] for call in err.write.call_args_list)
+            self.assertIn("missing flavor.json", said)
+            self.assertIn("sudo mindful-fleet update", said)
+        with unittest.mock.patch.dict(sys.modules, {"engine.flavor": None}), \
+                unittest.mock.patch("sys.stderr") as err:
+            self.assertEqual(hub.load_hub_flavor(ROOT), hub.BUILT_IN_FLAVOR)
+            self.assertIn("engine folder is missing", "".join(call.args[0] for call in err.write.call_args_list))
+
+    def test_other_update_sources_skip_the_github_check(self):
+        self.assertIsNone(hub.release_version_url({"source": "addon"}))
+        stop = threading.Event()
+        with unittest.mock.patch("urllib.request.urlopen") as opened:
+            hub.check_latest_version(object(), stop, url=None)
+        opened.assert_not_called()
+
+    def app_copy(self, folder):
+        """An installed copy: the hub's files, then the installer's own Fleet Engine block."""
+        import subprocess
+        script = (ROOT / "install" / "install-hub.sh").read_text(encoding="utf-8")
+        block = script[script.index("# Fleet Engine files: start"):script.index("# Fleet Engine files: end")]
+        app = Path(folder) / "app"
+        (app / "hub").mkdir(parents=True)
+        for module in (ROOT / "hub").glob("*.py"):
+            (app / "hub" / module.name).write_bytes(module.read_bytes())
+        subprocess.run(["bash", "-c", "set -euo pipefail\n" + block.replace("/opt/mindful-fleet", str(app))],
+                       env={"SOURCE": str(ROOT), "PATH": "/usr/bin:/bin"}, check=True, timeout=60)
+        return app
+
+    def test_installed_hub_starts_and_finds_its_flavor(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            app = self.app_copy(folder)
+            self.assertTrue((app / "flavors" / "mindfulfleet" / "words.json").is_file())
+            # Started the way the service starts it, from the installed folder alone.
+            done = subprocess.run([sys.executable, "-I", str(app / "hub" / "mindful_fleet_hub.py"), "--version"],
+                                  cwd="/", capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.strip(), hub.VERSION)
+            self.assertEqual(done.stderr, "")  # No "engine folder is missing" or flavor problem
+
+    def test_another_flavor_changes_the_hubs_name_command_settings_and_port(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            app = self.app_copy(folder)
+            path = app / "flavors" / "mindfulfleet" / "flavor.json"
+            other = {**json.loads(path.read_text(encoding="utf-8")), "product": "ExampleFleet", "command": "example-fleet",
+                     "service_prefix": "example-fleet", "settings_prefix": "EXAMPLE_FLEET_",
+                     "settings_dir": "/etc/example-fleet", "port": 9100, "updates": {"source": "addon"}}
+            path.write_text(json.dumps(other), encoding="utf-8")
+            check = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('h', sys.argv[1]); "
+                     "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); "
+                     "print(m.PRODUCT, m.DEFAULT_PORT, m.RELEASE_VERSION_URL, m.NEEDS_PLUS); print(m.HOST_REFUSED)")
+            hub_file = str(app / "hub" / "mindful_fleet_hub.py")
+            done = subprocess.run([sys.executable, "-I", "-c", check, hub_file], cwd="/", capture_output=True, text=True,
+                                  timeout=60)
+            self.assertEqual(done.stderr, "")
+            self.assertIn("ExampleFleet 9100 None History is part of ExampleFleet Plus.", done.stdout)
+            self.assertIn("EXAMPLE_FLEET_ALLOWED_HOSTS in /etc/example-fleet/hub.env", done.stdout)
+            self.assertIn("sudo systemctl restart example-fleet-hub", done.stdout)
+            done = subprocess.run([sys.executable, "-I", hub_file], cwd="/", capture_output=True, text=True, timeout=60,
+                                  env={"PATH": "/usr/bin:/bin"})
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("set the EXAMPLE_FLEET_TOKEN environment variable", done.stderr)
+            done = subprocess.run([sys.executable, "-I", hub_file, "--help"], cwd="/", capture_output=True, text=True,
+                                  timeout=60)
+            words = " ".join(done.stdout.split())  # argparse wraps long help lines
+            self.assertIn("Run the ExampleFleet hub and dashboard.", words)
+            self.assertIn("sudo example-fleet password", words)
+
+    def test_hub_installer_copies_the_engine_and_flavor(self):
+        script = (ROOT / "install" / "install-hub.sh").read_text(encoding="utf-8")
+        self.assertIn("for part in engine addons flavors; do", script)
+        self.assertLess(script.index("# Fleet Engine files: end"), script.index("systemd/system/mindful-fleet-hub.service"))
 
 
 class CleanEdgeTests(unittest.TestCase):

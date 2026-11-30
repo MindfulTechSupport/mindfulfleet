@@ -17,6 +17,7 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]{1,120}$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,60}$")
+_PREFIX_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,30}_$")
 
 
 class FlavorError(ValueError):
@@ -40,6 +41,9 @@ def check_flavor(data):
     for key in ("name", "command", "service_prefix"):
         if not _NAME_RE.match(_need(data, key, str)):
             raise FlavorError(f"flavor.json: '{key}' may use only lowercase letters, digits and dashes.")
+    if not _PREFIX_RE.match(_need(data, "settings_prefix", str)):
+        raise FlavorError("flavor.json: 'settings_prefix' must be capital letters, digits and underscores, "
+                          "ending in _ (such as EXAMPLE_).")
     for key in ("app_dir", "settings_dir", "state_dir"):
         path = _need(data, key, str)
         if not _PATH_RE.match(path) or ".." in path.split("/"):
