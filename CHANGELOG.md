@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (0.3.0 Home, first step: the Fleet Engine)
+
+- Nothing changes on screen, and readings stay the same. This is the first part of the engine reshape (doc 22, Step 1).
+- The report contract v1 (engine/report/CONTRACT.md): every field a device may send, its kind and limits. Tests hold the hub to it.
+- The MindfulFleet flavor (flavors/mindfulfleet): its name, words, folders, port, services, update source, plans and console setting, with tests that keep it equal to what Pis use today.
+- Add-ons (addons/): the reporter now reads XMRig and UPS through the first two add-ons, with the same results as before. A missing or broken add-on turns off only its own readings, with a plain message. The reporter installer copies the engine, add-ons and flavor next to the reporter.
+- Checks that keep product names out of the engine and the add-ons, and keep them to the standard library.
+- The hub now reads its name, command, settings names, port and update address from the MindfulFleet flavor, with exactly the same values as before. If an install doesn't have the flavor folder yet, the hub keeps its built-in values and says how to fix it (`sudo mindful-fleet update`). The hub installer copies the engine, add-ons and flavor next to the hub, like the reporter installer.
+- The flavor check now also requires a settings prefix (such as MINDFUL_FLEET_), since the hub reads its settings by it.
+
 ## 0.2.17 (2026-11-21)
 
 - Every password box has an eye button to show what you typed, and hides it again when you press Sign in or Change password.

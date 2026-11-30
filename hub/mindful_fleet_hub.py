@@ -34,21 +34,73 @@ import plan as plans  # noqa: E402
 import xlsx  # noqa: E402
 from averages import History  # noqa: E402
 
+# The flavor (doc 22): this product's name, command, settings names, port and update address come from
+# flavors/<name> next to the hub's folder (/opt/mindful-fleet on a Pi, or the repository when run from source).
+APP_ROOT = Path(__file__).resolve().parent.parent
+FLAVOR_NAME = "mindfulfleet"
+# MindfulFleet's own values, used only by an install that doesn't have the engine and flavor folders yet (they
+# arrive with the next update). A test keeps them equal to flavors/mindfulfleet, so nothing differs either way.
+BUILT_IN_FLAVOR = {
+    "product": "MindfulFleet", "command": "mindful-fleet", "service_prefix": "mindful-fleet",
+    "settings_prefix": "MINDFUL_FLEET_", "settings_dir": "/etc/mindful-fleet", "port": 8742,
+    "updates": {"source": "github", "repo": "MindfulTechSupport/mindfulfleet", "branch": "release"},
+}
+
+
+def load_hub_flavor(root=APP_ROOT, name=FLAVOR_NAME):
+    """The hub's flavor. Without the engine or flavor folder, or with a broken flavor, the hub keeps its built-in
+    MindfulFleet values and says how to fix it: the dashboard matters more than the folder."""
+    built_in = BUILT_IN_FLAVOR
+    fix = f"Run sudo {built_in['command']} update to put it back; until then the hub uses its built-in settings."
+    try:
+        if (Path(root) / "engine").is_dir() and str(root) not in sys.path:
+            sys.path.insert(1, str(root))  # After the hub's own folder, before anything installed system-wide
+        from engine.flavor import FlavorError, load_flavor
+    except ImportError:
+        print(f"{built_in['product']}: the engine folder is missing. {fix}", file=sys.stderr, flush=True)
+        return dict(built_in)
+    try:
+        return load_flavor(Path(root) / "flavors" / name)
+    except FlavorError as error:
+        print(f"{built_in['product']}: {error} {fix}", file=sys.stderr, flush=True)
+        return dict(built_in)
+
+
+def release_version_url(updates):
+    """Where the hub asks which version is newest: the flavor's GitHub release line, or nowhere for other sources."""
+    if updates.get("source") != "github":
+        return None
+    return f"https://raw.githubusercontent.com/{updates['repo']}/{updates['branch']}/VERSION"
+
+
+FLAVOR = load_hub_flavor()
+PRODUCT = FLAVOR["product"]
+COMMAND = FLAVOR["command"]
+SETTINGS_PREFIX = FLAVOR["settings_prefix"]
+SETTINGS_FILE = f"{FLAVOR['settings_dir']}/hub.env"
+HUB_SERVICE = f"{FLAVOR['service_prefix']}-hub"
+
+
+def setting(key, default=None):
+    """One of the hub's settings from its environment, such as MINDFUL_FLEET_PORT for key PORT."""
+    return os.environ.get(SETTINGS_PREFIX + key, default)
+
+
 VERSION = "0.2.17"
-DEFAULT_PORT = 8742
+DEFAULT_PORT = FLAVOR["port"]
 MAX_BODY_BYTES = 16 * 1024
 MAX_PIS = 256
 HISTORY_SAMPLES = 120  # 30 minutes at the default 15-second interval.
 SAVE_EVERY_SECONDS = 300  # Every 5 minutes, to spare SD cards.
 UPDATE_CHECK_SECONDS = 6 * 3600
-RELEASE_VERSION_URL = "https://raw.githubusercontent.com/MindfulTechSupport/mindfulfleet/release/VERSION"
+RELEASE_VERSION_URL = release_version_url(FLAVOR["updates"])
 MAX_LAYOUT_BYTES = 16 * 1024
 MAX_AUTH_BYTES = 1024
 MAX_HISTORY_BYTES = 4 * 1024
 MAX_IMPORT_BYTES = 2 * 1024 * 1024  # A saved 24 hours for a big fleet is a few hundred KB.
 EXPORT_EVERY = (0, 3600, 86400)  # Each snapshot, hourly averages, daily averages.
-NEEDS_PLUS = "History is part of MindfulFleet Plus."
-NEEDS_PRO = "Exporting History is part of MindfulFleet Pro."
+NEEDS_PLUS = f"History is part of {PRODUCT} Plus."
+NEEDS_PRO = f"Exporting History is part of {PRODUCT} Pro."
 HISTORY_READINGS = ("temp", "hashrate", "watts", "cpu", "fan", "memory", "clock", "sensor_watts")
 _VERSION_RE = re.compile(r"^\d+(\.\d+){1,3}$")
 DASHBOARD_DIR = Path(__file__).resolve().parent / "dashboard"
@@ -77,8 +129,8 @@ LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".localhost", ".t
 _HOST_HEADER_RE = re.compile(r"^(?:\[([0-9a-f:.]+)\]|([a-z0-9.-]+))(?::(\d{1,5}))?$")
 HOST_REFUSED = ("This hub didn't answer to the name \"{name}\", because a web page from another site could use a name "
                 "like that to reach it. Open it by its IP address or its name.local instead. To keep using this name, "
-                "add it to MINDFUL_FLEET_ALLOWED_HOSTS in /etc/mindful-fleet/hub.env (names separated by commas; "
-                ".example.com allows every name under it), then run: sudo systemctl restart mindful-fleet-hub\n")
+                f"add it to {SETTINGS_PREFIX}ALLOWED_HOSTS in {SETTINGS_FILE} (names separated by commas; "
+                f".example.com allows every name under it), then run: sudo systemctl restart {HUB_SERVICE}\n")
 
 
 def _is_ip(text):
@@ -108,7 +160,7 @@ def host_allowed(header, extra=()):
 
 
 def allowed_hosts_setting(text):
-    """MINDFUL_FLEET_ALLOWED_HOSTS: extra names the owner uses for the hub, separated by commas."""
+    """The ALLOWED_HOSTS setting (MINDFUL_FLEET_ALLOWED_HOSTS): extra names the owner uses for the hub, separated by commas."""
     names = []
     for part in (text or "").split(","):
         name = part.strip().lower()
@@ -483,6 +535,8 @@ def check_latest_version(fleet, stop, url=RELEASE_VERSION_URL):
     """Ask GitHub which version is on the release line, so cards can say when an update is waiting."""
     while True:
         try:
+            if not url:
+                return  # This flavor gets its updates another way, so there's nothing to ask.
             with urllib.request.urlopen(url, timeout=15) as response:  # noqa: S310 - fixed https address
                 text = response.read(32).decode().strip()
             if _VERSION_RE.match(text):
@@ -521,7 +575,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
     plan = plan or plans.Plan(fixed="free")
     exporting = threading.Semaphore(1)  # One export at a time: each can take a minute and a lot of space on a Pi.
     class Handler(BaseHTTPRequestHandler):
-        server_version = "MindfulFleet"
+        server_version = PRODUCT
         sys_version = ""
         protocol_version = "HTTP/1.1"
         timeout = 15
@@ -615,10 +669,10 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 passwords.sign_out(self._session())
                 return self._json(200, {"ok": True}, headers=[self._cookie("", 0)])
             if not passwords.has_password():
-                return self._json(409, {"error": "No password yet. Set one on the hub: sudo mindful-fleet password"})
+                return self._json(409, {"error": f"No password yet. Set one on the hub: sudo {COMMAND} password"})
             if passwords.unreadable():
                 return self._json(503, {"error": "The hub can't read its password file. "
-                                                 "On the hub, run: sudo mindful-fleet password"})
+                                                 f"On the hub, run: sudo {COMMAND} password"})
             if path == "/api/sign-in":
                 session, wait = passwords.sign_in(body.get("password"), address)
                 if session:
@@ -646,7 +700,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             if passwords is not None and not passwords.has_password():
                 # Without a password anyone on the network, or a web page they open, could ask for this list.
                 return self._json(403, {"error": "Give the dashboard a password first. On the hub, run: "
-                                                 "sudo mindful-fleet password"})
+                                                 f"sudo {COMMAND} password"})
             try:
                 results = discovery.run(fleet.known_addresses())
             except Exception as error:  # noqa: BLE001 - always answer the browser
@@ -722,7 +776,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 if passwords is not None and not passwords.has_password():
                     # Without a password, any web page the owner visits could start big exports.
                     return self._json(403, {"error": "Give the dashboard a password first. On the hub, run: "
-                                                     "sudo mindful-fleet password"})
+                                                     f"sudo {COMMAND} password"})
                 if every:
                     start = history_store.bucket_start(start, every)  # Hours start on the hour, days at midnight.
                 return self._export(ids, start, end, every, one("lows") == "1", kind)
@@ -767,7 +821,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 self.send_response(200)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(size))
-                self.send_header("Content-Disposition", f'attachment; filename="MindfulFleet history {stamp}.{kind}"')
+                self.send_header("Content-Disposition", f'attachment; filename="{PRODUCT} history {stamp}.{kind}"')
                 self.send_header("Cache-Control", "no-store")
                 for name, value in SECURITY_HEADERS.items():
                     self.send_header(name, value)
@@ -811,7 +865,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             names = fleet.names()
             if path == "/api/history/import" and passwords is not None and not passwords.has_password():
                 return self._json(403, {"error": "Give the dashboard a password first. On the hub, run: "
-                                                 "sudo mindful-fleet password"})
+                                                 f"sudo {COMMAND} password"})
             try:
                 if path == "/api/history/import":
                     known = {name: pi_id for pi_id, name in names.items()}
@@ -1034,7 +1088,7 @@ def run_demo(fleet, stop, history=None):
 
 def set_password_here(passwords, parser, ask=getpass.getpass):
     if passwords is None:
-        parser.error("set MINDFUL_FLEET_STATE so the hub knows where to keep the password")
+        parser.error(f"set {SETTINGS_PREFIX}STATE so the hub knows where to keep the password")
     print(f"Choose the dashboard password. At least {auth.MIN_LENGTH} characters; a short sentence works well.")
     print("Nothing shows on screen while you type.")
     for _ in range(3):
@@ -1054,20 +1108,20 @@ def set_password_here(passwords, parser, ask=getpass.getpass):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run the MindfulFleet hub and dashboard.")
-    parser.add_argument("--host", default=os.environ.get("MINDFUL_FLEET_HOST", "0.0.0.0"))  # noqa: S104 - the Pis on the network report to it
-    parser.add_argument("--port", type=int, default=int(os.environ.get("MINDFUL_FLEET_PORT", DEFAULT_PORT)))
-    parser.add_argument("--state", default=os.environ.get("MINDFUL_FLEET_STATE"),
+    parser = argparse.ArgumentParser(description=f"Run the {PRODUCT} hub and dashboard.")
+    parser.add_argument("--host", default=setting("HOST", "0.0.0.0"))  # noqa: S104 - the Pis on the network report to it
+    parser.add_argument("--port", type=int, default=int(setting("PORT", DEFAULT_PORT)))
+    parser.add_argument("--state", default=setting("STATE"),
                         help="file that remembers your Pis between restarts")
     parser.add_argument("--demo", action="store_true", help="show a pretend fleet on this computer only")
     parser.add_argument("--no-update-check", action="store_true",
-                        default=os.environ.get("MINDFUL_FLEET_UPDATE_CHECK", "on") == "off",
+                        default=setting("UPDATE_CHECK", "on") == "off",
                         help="don't ask GitHub for the latest version")
     parser.add_argument("--set-password", action="store_true",
-                        help="choose the dashboard password (use: sudo mindful-fleet password)")
+                        help=f"choose the dashboard password (use: sudo {COMMAND} password)")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
-    token = os.environ.get("MINDFUL_FLEET_TOKEN")
+    token = setting("TOKEN")
     passwords = auth.Auth(Path(args.state).with_name("password.json")) if args.state and not args.demo else None
 
     if args.set_password:
@@ -1076,7 +1130,7 @@ def main(argv=None):
     if args.demo:
         args.host, args.state, token = "127.0.0.1", None, None
     elif not token:
-        parser.error("set the MINDFUL_FLEET_TOKEN environment variable, or use --demo")
+        parser.error(f"set the {SETTINGS_PREFIX}TOKEN environment variable, or use --demo")
 
     fleet = Fleet(args.state)
     if not args.demo:
@@ -1098,7 +1152,7 @@ def main(argv=None):
             print(f"History is off: couldn't open {where} ({error}). Move that file aside and restart the hub "
                   "to start History afresh.", file=sys.stderr, flush=True)
             history = None
-    allowed = allowed_hosts_setting(os.environ.get("MINDFUL_FLEET_ALLOWED_HOSTS")) + own_names()
+    allowed = allowed_hosts_setting(setting("ALLOWED_HOSTS")) + own_names()
     handler = make_handler(fleet, token, passwords=passwords, discovery=discover.Discovery(finder), allowed_hosts=allowed,
                            history=history, plan=plan)
     server = ThreadingHTTPServer((args.host, args.port), handler)
@@ -1122,7 +1176,7 @@ def main(argv=None):
                 except OSError as error:
                     print(f"Couldn't save state: {error}", file=sys.stderr, flush=True)
         threading.Thread(target=keep_saving, daemon=True).start()
-        if not args.no_update_check:
+        if not args.no_update_check and RELEASE_VERSION_URL:
             threading.Thread(target=check_latest_version, args=(fleet, stop), daemon=True).start()
 
     def keep_history():
@@ -1134,9 +1188,9 @@ def main(argv=None):
     if history is not None:
         threading.Thread(target=keep_history, daemon=True).start()
 
-    print(f"MindfulFleet {VERSION} dashboard: http://{args.host}:{args.port}/", flush=True)
+    print(f"{PRODUCT} {VERSION} dashboard: http://{args.host}:{args.port}/", flush=True)
     if passwords and not passwords.has_password():
-        print("No dashboard password yet. Set one with: sudo mindful-fleet password", flush=True)
+        print(f"No dashboard password yet. Set one with: sudo {COMMAND} password", flush=True)
     server.serve_forever()
     try:
         fleet.save()
