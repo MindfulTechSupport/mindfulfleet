@@ -10,6 +10,7 @@
 - The hub now reads its name, command, settings names, port and update address from the MindfulFleet flavor, with exactly the same values as before. If an install doesn't have the flavor folder yet, the hub keeps its built-in values and says how to fix it (`sudo mindful-fleet update`). The hub installer copies the engine, add-ons and flavor next to the hub, like the reporter installer.
 - The flavor check now also requires a settings prefix (such as MINDFUL_FLEET_), since the hub reads its settings by it.
 - Windows and Mac cards: add each computer by name with its RustDesk ID. Connect opens your own RustDesk app at that computer, and Send files opens its file transfer. The hub saves names and IDs only, never passwords. No live readings on these cards yet.
+- Settings: Controls size is now a box you type in (50 to 150, normal is 100). The slider resized the panel it sat in, so it moved away from the pointer.
 
 ## 0.2.17 (2026-11-21)
 

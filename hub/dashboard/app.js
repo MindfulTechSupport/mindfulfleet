@@ -1493,11 +1493,28 @@ function setUpTools() {
     ["width", (v) => `${v}px`],
     ["size", (v) => `${v}%`],
     ["height", (v) => (v >= FULL_HEIGHT ? "Fit all" : `${v}px`)],
-    ["controls", (v) => `${v}%`],
   ];
   const panel = document.getElementById("settings");
   const scaleControls = () => { panel.style.fontSize = `${layout.controls}%`; };
   scaleControls();
+  // Typed, not a slider: this resizes the panel it sits in, so a slider moves away from under the pointer.
+  const controls = document.getElementById("controls");
+  const controlsRange = document.getElementById("controls-range");
+  const controlsHelp = controlsRange.textContent;
+  controls.value = layout.controls;
+  controls.addEventListener("change", () => {
+    const typed = controls.value.replace("%", "").trim();
+    if (/^\d+$/.test(typed)) {
+      const wanted = Number(typed);
+      layout.controls = Math.min(150, Math.max(50, wanted));
+      controlsRange.textContent = wanted === layout.controls ? controlsHelp : `It goes from 50 to 150, so this is set to ${layout.controls}.`;
+      saveLayout();
+      scaleControls();
+    } else {
+      controlsRange.textContent = "Type a whole number from 50 to 150.";
+    }
+    controls.value = layout.controls;
+  });
   panel.open = layout.settingsOpen !== false;
   panel.addEventListener("toggle", () => {
     layout.settingsOpen = panel.open;
@@ -1512,8 +1529,7 @@ function setUpTools() {
       layout[key] = Number(input.value);
       label.textContent = describe(layout[key]);
       saveLayout();
-      if (key === "controls") scaleControls();
-      else render();
+      render();
     });
     const name = input.parentElement.firstElementChild.textContent.trim().toLowerCase();
     input.before(stepButton(input, -1, `Make ${name} smaller`));

@@ -348,3 +348,9 @@ code { font-family: ui-monospace, monospace; }
 .computer-link { display: flex; align-items: center; justify-content: center; min-height: 36px; padding: 6px 12px; border: 1.5px solid var(--track); border-radius: 10px; color: var(--ink); font-weight: 700; text-decoration: none; }
 .computer-link:hover { border-color: var(--neutral); }
 .computer-link.main { min-height: 44px; background: var(--neutral); border-color: var(--neutral); color: var(--card); }
+
+/* A setting typed into a small box, with its range written beside it (Controls size) */
+.tools .size.typed { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.tools .size.typed input { width: 4.5em; flex: none; }
+.tools .size.typed .slider-value { flex: 1 1 14em; min-width: 0; text-align: left; }
+.tools .size.typed > span:first-child { flex: 0 0 10em; }
