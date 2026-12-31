@@ -45,6 +45,7 @@ const FULL_HEIGHT = 1250; // The slider's top end means "fit all", with no scrol
 const layout = loadLayout();
 // Region and units (region.js): readings arrive as °C, bytes and world time; only what this screen shows changes.
 let fmt = window.MF_REGION.make(layout.region, navigator.language);
+window.MindfulClock = (seconds) => fmt.date(seconds, true); // For the Remote log (remote.js).
 let regionNote = "";
 let arranging = false;
 let dragging = null;

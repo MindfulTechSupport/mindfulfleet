@@ -83,6 +83,10 @@ def release_version_url(updates):
 
 
 FLAVOR = load_hub_flavor()
+try:
+    import remote as remote_actions  # Needs the engine folder, which load_hub_flavor has just looked for.
+except ImportError:
+    remote_actions = None  # An install without the engine yet: everything else works, and Remote says to update.
 PRODUCT = FLAVOR["product"]
 COMMAND = FLAVOR["command"]
 SETTINGS_PREFIX = FLAVOR["settings_prefix"]
@@ -108,6 +112,7 @@ MAX_COMPUTERS_BYTES = 16 * 1024
 MAX_COMPUTERS = 64
 COMPUTER_KINDS = ("windows", "mac")
 MAX_AUTH_BYTES = 1024
+MAX_REMOTE_BYTES = 16 * 1024
 MAX_HISTORY_BYTES = 4 * 1024
 MAX_IMPORT_BYTES = 2 * 1024 * 1024  # A saved 24 hours for a big fleet is a few hundred KB.
 EXPORT_EVERY = (0, 3600, 86400)  # Each snapshot, hourly averages, daily averages.
@@ -123,6 +128,7 @@ STATIC_FILES = {
     "/palettes.js": ("palettes.js", "text/javascript; charset=utf-8"),
     "/region.js": ("region.js", "text/javascript; charset=utf-8"),
     "/computers.js": ("computers.js", "text/javascript; charset=utf-8"),
+    "/remote.js": ("remote.js", "text/javascript; charset=utf-8"),
 }
 # Region and units (Settings): the same choices as hub/dashboard/region.js. The first one is the default.
 REGION_CHOICES = {
@@ -628,10 +634,10 @@ def _local_text(seconds):
 
 
 def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discovery=None, history=None, plan=None,
-                 allowed_hosts=()):
+                 allowed_hosts=(), remote=None):
     """passwords is an auth.Auth. Without one, or before a password is set, the dashboard is open, as before 0.3.0.
     discovery is a discover.Discovery for the Find my Pis button. history is a history_store.HistoryStore and
-    plan a plan.Plan: History needs Plus, and exporting it needs Pro."""
+    plan a plan.Plan: History needs Plus, and exporting it needs Pro. remote is a remote.Remote for remote actions."""
     plan = plan or plans.Plan(fixed="free")
     exporting = threading.Semaphore(1)  # One export at a time: each can take a minute and a lot of space on a Pi.
     class Handler(BaseHTTPRequestHandler):
@@ -646,7 +652,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
         def _host_ok(self):
             """A-055: the Pis' reports carry the fleet token, so they're checked by that instead of their address."""
             path = self.path.split("?", 1)[0]
-            if path == "/api/report" or host_allowed(self.headers.get("Host"), allowed_hosts):
+            if path in ("/api/report", "/api/remote/join", "/api/remote/ask") or host_allowed(self.headers.get("Host"), allowed_hosts):
                 return True
             self.close_connection = True
             name = re.sub(r"[^a-z0-9.:\[\]-]", "", (self.headers.get("Host") or "").lower())[:80]
@@ -750,6 +756,111 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             if wait:
                 return self._json(429, {"error": text, "wait": wait}, headers=[("Retry-After", str(wait))])
             return self._json(400, {"error": text})
+
+        # ---------- remote actions (hub/remote.py) ----------
+
+        def _remote_ready(self):
+            """True when remote actions can be used on this hub at all; otherwise sends why not."""
+            if remote is None:
+                self._json(404, {"error": f"Remote actions aren't available on this hub. On the hub, run: sudo {COMMAND} update"})
+            elif passwords is None or not passwords.has_password():
+                self._json(409, {"error": "Remote actions need a dashboard password first. "
+                                          f"On the hub, run: sudo {COMMAND} password"})
+            else:
+                return True
+            return False
+
+        def _remote_get(self):
+            if self._remote_ready():
+                self._json(200, {**remote.status(), "unlocked": passwords.unlocked_seconds(self._session())})
+
+        def _remote_post(self, path):
+            """The dashboard's side. Everything except unlock and lock needs this browser to be unlocked."""
+            if not self._signed_in():
+                self.close_connection = True
+                return self._refuse_signed_out()
+            body = self._read_json(MAX_REMOTE_BYTES)
+            if body is None or not self._remote_ready():
+                return None
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "bad request"})
+            session, address = self._session(), self.client_address[0]
+            if path == "/api/remote/unlock":
+                wait = passwords.unlock(session, body.get("password"), address)
+                if wait == 0:
+                    return self._json(200, {"unlocked": passwords.unlocked_seconds(session)})
+                if wait:
+                    return self._json(429, {"error": "Too many wrong tries.", "wait": wait}, headers=[("Retry-After", str(wait))])
+                return self._json(403, {"error": "That password didn't work."})
+            if path == "/api/remote/lock":
+                passwords.lock(session)
+                return self._json(200, {"unlocked": 0})
+            if not passwords.unlocked_seconds(session):
+                return self._json(403, {"error": "Remote is locked. Unlock it with the dashboard password first.", "locked": True})
+            try:
+                if path == "/api/remote/allow":
+                    remote.allow(body.get("id"), body.get("code"))
+                elif path == "/api/remote/forget":
+                    remote.forget(body.get("id"))
+                else:
+                    return self._json(200, {"queued": remote.request(body.get("ids"), body.get("action"), body.get("args"),
+                                                                     fleet.names(), address)})
+            except remote_actions.RemoteError as error:
+                return self._json(error.status, {"error": str(error)})
+            except TypeError:  # An id that isn't text.
+                return self._json(400, {"error": "bad request"})
+            except OSError:
+                return self._json(500, {"error": "couldn't save that"})
+            return self._json(200, {"ok": True})
+
+        def _raw_body(self, limit):
+            """A Pi's message as raw bytes, or None after sending the refusal."""
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                length = 0
+            if not 0 < length <= limit or self.headers.get("Origin") is not None:  # Browsers never send these.
+                self.close_connection = True
+                self._json(400, {"error": "bad request"})
+                return None
+            return self.rfile.read(length)
+
+        def _remote_join(self):
+            supplied = self.headers.get("Authorization", "")
+            if not token or not hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode()):
+                self.close_connection = True
+                return self._json(401, {"error": "The fleet token doesn't match the hub's."})
+            raw = self._raw_body(MAX_AUTH_BYTES)
+            if raw is None or not self._remote_ready():
+                return None
+            try:
+                asked = json.loads(raw)
+                device, secret = asked["id"], asked["secret"]
+                name = fleet.names().get(device)
+            except (ValueError, KeyError, TypeError):
+                return self._json(400, {"error": "bad request"})
+            if name is None:
+                return self._json(409, {"error": "This computer isn't on the dashboard yet. Wait until its card shows, then try again."})
+            try:
+                return self._json(200, {"state": remote.ask_to_join(device, name, secret)})
+            except remote_actions.RemoteError as error:
+                return self._json(error.status, {"error": str(error)})
+
+        def _remote_ask(self):
+            """A Pi asking for work. Only the signature counts here; the answer is signed too."""
+            raw = self._raw_body(MAX_REMOTE_BYTES)
+            if raw is None:
+                return None
+            if remote is None or passwords is None or not passwords.has_password() or passwords.unreadable():
+                return self._json(403, {"error": "remote is off"})
+            try:
+                body, signature = remote.answer(self.headers.get("X-Fleet-Device"), self.headers.get("X-Fleet-Nonce"), raw,
+                                                self.headers.get("X-Fleet-Signature"))
+            except remote_actions.signing.Refused:
+                return self._json(403, {"error": "refused"})  # The same words for every reason, so a guesser learns nothing.
+            except OSError:
+                return self._json(500, {"error": "couldn't save"})
+            return self._send(200, body, headers=[("X-Fleet-Signature", signature)])
 
         def _discover(self):
             if not self._signed_in():
@@ -973,6 +1084,8 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                     self._json(200, found)
             elif path == "/api/layout":
                 self._json(200, fleet.load_layout())
+            elif path == "/api/remote":
+                self._remote_get()
             elif path == "/api/computers":
                 try:
                     self._json(200, {"computers": fleet.load_computers()})
@@ -1042,6 +1155,12 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             # Read errors close the connection, since the body may be unread.
             if passwords is not None and self.path in ("/api/sign-in", "/api/sign-out", "/api/password"):
                 return self._auth_post(self.path)
+            if self.path == "/api/remote/join":
+                return self._remote_join()
+            if self.path == "/api/remote/ask":
+                return self._remote_ask()
+            if self.path in ("/api/remote/unlock", "/api/remote/lock", "/api/remote/allow", "/api/remote/forget", "/api/remote/do"):
+                return self._remote_post(self.path)
             if discovery is not None and self.path == "/api/discover":
                 return self._discover()
             if self.path in ("/api/history/markers", "/api/history/import"):
@@ -1246,9 +1365,14 @@ def main(argv=None):
             print(f"History is off: couldn't open {where} ({error}). Move that file aside and restart the hub "
                   "to start History afresh.", file=sys.stderr, flush=True)
             history = None
+    remote = None
+    if remote_actions is not None and not args.demo and args.state:
+        remote = remote_actions.Remote(Path(args.state).parent)
+        if remote.broken:
+            print(remote.broken, file=sys.stderr, flush=True)
     allowed = allowed_hosts_setting(setting("ALLOWED_HOSTS")) + own_names()
     handler = make_handler(fleet, token, passwords=passwords, discovery=discover.Discovery(finder), allowed_hosts=allowed,
-                           history=history, plan=plan)
+                           history=history, plan=plan, remote=remote)
     server = ThreadingHTTPServer((args.host, args.port), handler)
     server.daemon_threads = True
 

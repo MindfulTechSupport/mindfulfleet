@@ -410,7 +410,7 @@ class HubTests(unittest.TestCase):
         self.assertEqual(self.fleet_json()["pis"][0]["health"]["status"], "ok")
 
     def test_dashboard_files_served_with_security_headers(self):
-        for path in ("/", "/app.js", "/style.css", "/palettes.js", "/region.js", "/computers.js"):
+        for path in ("/", "/app.js", "/style.css", "/palettes.js", "/region.js", "/computers.js", "/remote.js"):
             with urllib.request.urlopen(self.base + path) as response:
                 self.assertEqual(response.status, 200)
                 self.assertIn("default-src 'self'", response.headers["Content-Security-Policy"])

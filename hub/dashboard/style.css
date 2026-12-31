@@ -354,3 +354,8 @@ code { font-family: ui-monospace, monospace; }
 .tools .size.typed input { width: 4.5em; flex: none; }
 .tools .size.typed .slider-value { flex: 1 1 14em; min-width: 0; text-align: left; }
 .tools .size.typed > span:first-child { flex: 0 0 10em; }
+
+/* Remote (remote.js) */
+.remote-code { font-variant-numeric: tabular-nums; letter-spacing: .05em; }
+.remote-heading { margin: 14px 0 4px; font-size: 1rem; }
+#remote-unlock[hidden], #remote-open[hidden] { display: none; }

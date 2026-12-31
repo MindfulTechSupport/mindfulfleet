@@ -102,6 +102,17 @@
           </form>
           <button id="sign-out" type="button">Sign out</button>
         </details>
+        <details id="remote" class="rows account find-pis">
+          <summary>Remote</summary>
+          <p class="help">Buttons that make a Pi do something. A Pi takes part only after you turn remote on at that Pi and allow it here.</p>
+          <form id="remote-unlock" class="change-password" hidden>
+            <label>Dashboard password <input id="remote-password" type="password" autocomplete="current-password" maxlength="200" required></label>
+            <button type="submit">Unlock for 15 minutes</button>
+          </form>
+          <p id="remote-open" hidden><span id="remote-left"></span> <button id="remote-lock" class="small" type="button">Lock now</button></p>
+          <p id="remote-message" class="auth-message" role="status" aria-live="polite"></p>
+          <div id="remote-lists"></div>
+        </details>
         <details id="find-pis" class="rows account find-pis">
           <summary>Find my Pis</summary>
           <p class="help">Lists the Raspberry Pis on the hub's network, including ones not on this dashboard yet. It knocks once on each address and changes nothing. Takes a few seconds.</p>
@@ -122,6 +133,7 @@
             <dt><code>sudo mindful-fleet tidy</code></dt><dd>Free up space. It shows what it would clear and asks first.</dd>
             <dt><code>sudo mindful-fleet wifi-watchdog on</code> (or <code>off</code>, <code>status</code>)</dt><dd>Reconnect Wi-Fi by itself when this Pi loses the router.</dd>
             <dt><code>mindful-fleet pool-test</code> (or <code>pool-test name:port</code>)</dt><dd>Check the mining pool answers from this Pi, and whether its port is encrypted. Changes nothing.</dd>
+            <dt><code>sudo mindful-fleet remote on</code> (or <code>off</code>, <code>status</code>)</dt><dd>Let the dashboard's Remote buttons work on this Pi. Off unless you turn it on.</dd>
             <dt><code>sudo mindful-fleet plan owner</code> (or <code>free</code>, <code>status</code>)</dt><dd>On the hub: turn the paid features on for your own fleet.</dd>
           </dl>
         </details>
@@ -157,6 +169,7 @@
   <script src="/palettes.js"></script>
   <script src="/region.js"></script>
   <script src="/computers.js"></script>
+  <script src="/remote.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

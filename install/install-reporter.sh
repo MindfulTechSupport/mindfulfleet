@@ -38,7 +38,7 @@ for part in engine addons flavors; do
 done
 # Fleet Engine files: end
 install -d -m 755 /opt/mindful-fleet/tools
-install -m 755 "$SOURCE"/tools/mindful_fleet_tools.py /opt/mindful-fleet/tools/
+install -m 755 "$SOURCE"/tools/mindful_fleet_tools.py "$SOURCE"/tools/mindful_fleet_remote.py /opt/mindful-fleet/tools/
 
 install -d -m 750 -o root -g mindful-fleet /etc/mindful-fleet
 umask 027
@@ -81,6 +81,8 @@ bash "$SOURCE/install/install-updater.sh"
 systemctl daemon-reload
 systemctl enable mindful-fleet-reporter >/dev/null
 systemctl restart mindful-fleet-reporter
+# The remote helper, only where someone turned it on, picks up the new version too.
+systemctl try-restart mindful-fleet-remote.service >/dev/null 2>&1 || true
 
 set -a; . /etc/mindful-fleet/reporter.env; set +a
 if runuser -u mindful-fleet --preserve-environment -- /usr/bin/python3 /opt/mindful-fleet/reporter/mindful_fleet_reporter.py --once; then

@@ -1,0 +1,387 @@
+"""Remote actions, the safety layer (doc 16 step 3): signatures, the timed unlock, allowing a Pi, and every way in that must fail."""
+import http.client
+import json
+import re
+import stat
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "hub"), str(ROOT / "reporter"), str(ROOT / "tools")]
+import auth  # noqa: E402
+import mindful_fleet_hub as hub  # noqa: E402
+import mindful_fleet_remote as helper  # noqa: E402
+import remote  # noqa: E402
+
+from engine.remote import actions, signing  # noqa: E402
+
+PI, OTHER = "abcdef0123456789", "0123456789abcdef"
+PASSWORD = "a long example password"
+TOKEN = "example-token"
+
+
+class SigningTests(unittest.TestCase):
+    def setUp(self):
+        self.secret, self.nonce = signing.new_secret(), signing.new_nonce()
+        self.body, self.signature = signing.pack(self.secret, signing.ANSWER, PI, self.nonce, {"actions": []})
+
+    def open(self, **change):
+        given = {"secret": self.secret, "direction": signing.ANSWER, "device": PI, "nonce": self.nonce, "body": self.body,
+                 "signature": self.signature, **change}
+        return signing.unpack(**given)
+
+    def test_a_genuine_message_opens(self):
+        self.assertEqual(self.open(), {"actions": []})
+
+    def test_anything_changed_is_refused(self):
+        for change in ({"secret": signing.new_secret()}, {"direction": signing.QUESTION}, {"device": OTHER}, {"nonce": signing.new_nonce()},
+                       {"body": self.body + b" "}, {"signature": "0" * 64}, {"signature": ""}, {"signature": None}, {"signature": "é"},
+                       {"nonce": "x"}, {"device": None}, {"nonce": None}, {"body": b"x" * (signing.MAX_MESSAGE_BYTES + 1)}):
+            with self.subTest(change=str(change)[:60]), self.assertRaises(signing.Refused):
+                self.open(**change)
+
+    def test_contents_are_never_read_before_the_signature_is_checked(self):
+        with mock.patch.object(signing.json, "loads") as loads, self.assertRaises(signing.Refused):
+            self.open(signature="0" * 64)
+        loads.assert_not_called()
+
+    def test_pairing_code_is_steady_and_six_digits(self):
+        self.assertRegex(signing.pairing_code(self.secret), r"^\d{3} \d{3}$")
+        self.assertEqual(signing.pairing_code(self.secret), signing.pairing_code(self.secret))
+
+    def test_only_named_actions(self):
+        self.assertEqual(actions.checked("find-me")[1], {})
+        for name, args in (("rm -rf /", {}), ("find-me", {"extra": "x"}), ("find-me", []), (None, {}), (["find-me"], {})):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                actions.checked(name, args)
+        self.assertEqual(set(helper.DOES), set(actions.ACTIONS))
+
+
+class UnlockTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.now = [1000.0]
+        self.auth = auth.Auth(Path(folder.name) / "password.json", clock=lambda: self.now[0], iterations=1000)
+        self.auth.set_password(PASSWORD)
+        self.session = self.auth.sign_in(PASSWORD, "192.0.2.1")[0]
+
+    def test_unlocks_for_15_minutes_in_one_browser(self):
+        self.assertEqual(self.auth.unlocked_seconds(self.session), 0)
+        self.assertEqual(self.auth.unlock(self.session, PASSWORD, "192.0.2.1"), 0)
+        self.assertEqual(self.auth.unlocked_seconds(self.session), 900)
+        self.assertEqual(self.auth.unlocked_seconds(self.auth.sign_in(PASSWORD, "192.0.2.1")[0]), 0)
+        self.now[0] += 901
+        self.assertEqual(self.auth.unlocked_seconds(self.session), 0)
+
+    def test_a_wrong_password_or_no_session_never_unlocks(self):
+        self.assertIsNone(self.auth.unlock(self.session, "wrong password", "192.0.2.1"))
+        self.assertIsNone(self.auth.unlock("made-up", PASSWORD, "192.0.2.1"))
+        self.assertIsNone(self.auth.unlock(None, PASSWORD, "192.0.2.1"))
+        self.assertEqual(self.auth.unlocked_seconds(self.session), 0)
+
+    def test_guessing_is_slowed_down(self):
+        for _ in range(auth.FREE_TRIES):
+            self.auth.unlock(self.session, "wrong password", "192.0.2.1")
+        self.assertGreater(self.auth.unlock(self.session, PASSWORD, "192.0.2.1"), 0)
+
+    def test_sign_out_lock_and_a_new_password_all_lock_it(self):
+        for lock in (lambda: self.auth.lock(self.session), lambda: self.auth.sign_out(self.session),
+                     lambda: self.auth.change(PASSWORD, "another long password", "192.0.2.1")):
+            self.auth.unlock(self.session, PASSWORD, "192.0.2.1")
+            self.assertGreater(self.auth.unlocked_seconds(self.session), 0)
+            lock()
+            self.assertEqual(self.auth.unlocked_seconds(self.session), 0)
+            self.session = self.auth.sign_in(PASSWORD, "192.0.2.1")[0]
+
+    def test_no_password_never_unlocks(self):
+        open_hub = auth.Auth(None)
+        self.assertIsNone(open_hub.unlock("x", "", "192.0.2.1"))
+        self.assertEqual(open_hub.unlocked_seconds("x"), 0)
+
+
+class HubCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.now = [1_000_000.0]
+        self.fleet = hub.Fleet()
+        for device, name in ((PI, "test-pi"), (OTHER, "other-pi")):
+            self.fleet.record(hub.clean_report({**hub.demo_report(name, 50), "id": device, "hostname": name}))
+        self.auth = auth.Auth(self.folder / "password.json", iterations=1000)
+        self.auth.set_password(PASSWORD)
+        self.start()
+
+    def start(self):
+        self.remote = remote.Remote(self.folder, clock=lambda: self.now[0])
+        server = ThreadingHTTPServer(("127.0.0.1", 0), hub.make_handler(self.fleet, TOKEN, passwords=self.auth, remote=self.remote))
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port, self.hub_url, self.cookie = server.server_port, f"http://127.0.0.1:{server.server_port}", None
+
+    def call(self, path, body=None, headers=None, method=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        given = {"Content-Type": "application/json", **({"Cookie": self.cookie} if self.cookie else {}), **(headers or {})}
+        data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
+        connection.request(method or ("GET" if data is None else "POST"), path, data, given)
+        answer = connection.getresponse()
+        text = answer.read()
+        if answer.getheader("Set-Cookie"):
+            self.cookie = answer.getheader("Set-Cookie").split(";")[0]
+        return answer.status, json.loads(text)
+
+    def sign_in(self, unlock=True):
+        self.assertEqual(self.call("/api/sign-in", {"password": PASSWORD})[0], 200)
+        if unlock:
+            self.assertEqual(self.call("/api/remote/unlock", {"password": PASSWORD}), (200, {"unlocked": mock.ANY}))
+
+    def pair(self, device=PI):
+        secret = signing.new_secret()
+        self.assertEqual(self.remote.ask_to_join(device, "test-pi", secret), "waiting")
+        self.remote.allow(device, signing.pairing_code(secret))
+        return secret
+
+    def states(self):
+        return [entry["state"] for entry in self.remote.status()["log"]]
+
+
+class WholeRouteTests(HubCase):
+    def test_from_remote_on_to_done(self):
+        """The real helper, over real HTTP: join, allow on the dashboard, press Find me, see the result."""
+        with mock.patch.object(helper, "SECRET_FILE", self.folder / "remote.key"), mock.patch("builtins.print") as said:
+            self.assertEqual(helper.join(self.hub_url, TOKEN, PI, "test-pi"), 0)
+        secret = helper.load_secret(self.folder / "remote.key")
+        self.assertEqual(stat.S_IMODE((self.folder / "remote.key").stat().st_mode), 0o600)
+        self.sign_in()
+        waiting = self.call("/api/remote")[1]["waiting"]
+        self.assertEqual(waiting, [{"id": PI, "name": "test-pi", "code": signing.pairing_code(secret)}])
+        self.assertIn(waiting[0]["code"], said.call_args_list[0].args[0])  # The same code on the Pi's own screen.
+        with self.assertRaises(OSError):
+            helper.ask(self.hub_url, PI, secret, [])  # Not allowed yet.
+        self.assertEqual(self.call("/api/remote/allow", {"id": PI, "code": waiting[0]["code"]})[0], 200)
+        self.assertEqual(self.call("/api/remote/do", {"ids": [PI], "action": "find-me"})[0], 200)
+        with mock.patch.dict(helper.DOES, {"find-me": lambda args: (True, "Blinked.")}):
+            helper.run(self.hub_url, PI, secret, sleep=lambda s: None, rounds=2)
+        entry = self.call("/api/remote")[1]["log"][0]
+        self.assertEqual((entry["name"], entry["action"], entry["state"], entry["text"]), ("test-pi", "find-me", "done", "Blinked."))
+        self.assertEqual(helper.ask(self.hub_url, PI, secret, []), [])  # Done once, never handed out again.
+
+    def test_secrets_never_reach_the_dashboard_and_stay_private_on_disk(self):
+        secret = self.pair()
+        waiting = signing.new_secret()
+        self.remote.ask_to_join(OTHER, "other-pi", waiting)
+        self.sign_in()
+        shown = json.dumps(self.call("/api/remote")[1])
+        self.assertNotIn(secret, shown)
+        self.assertNotIn(waiting, shown)
+        self.assertEqual(stat.S_IMODE((self.folder / "remote.json").stat().st_mode), 0o600)
+
+
+class WaysInThatMustFailTests(HubCase):
+    def test_dashboard_calls_need_sign_in_and_then_the_unlock(self):
+        self.pair()
+        calls = (("/api/remote/do", {"ids": [PI], "action": "find-me"}), ("/api/remote/allow", {"id": OTHER, "code": "123 456"}),
+                 ("/api/remote/forget", {"id": PI}))
+        for path, body in calls:
+            self.assertEqual(self.call(path, body)[0], 401, path)
+        self.assertEqual(self.call("/api/remote")[0], 401)
+        self.sign_in(unlock=False)
+        for path, body in calls:
+            status, answer = self.call(path, body)
+            self.assertEqual((status, answer.get("locked")), (403, True), path)
+        self.assertEqual(self.call("/api/remote/unlock", {"password": "wrong password"})[0], 403)
+        self.assertEqual(self.states(), [])
+        self.assertEqual(self.remote.status()["on"], [PI])
+
+    def test_another_website_cant_press_buttons(self):
+        self.pair()
+        self.sign_in()
+        self.assertEqual(self.call("/api/remote/do", {"ids": [PI], "action": "find-me"}, {"Origin": "http://evil.example"})[0], 404)
+        self.assertEqual(self.states(), [])
+
+    def test_no_dashboard_password_means_no_remote(self):
+        secret = self.pair()
+        (self.folder / "password.json").unlink()
+        self.assertEqual(self.call("/api/remote")[0], 409)
+        self.assertEqual(self.call("/api/remote/do", {"ids": [PI], "action": "find-me"})[0], 409)
+        with self.assertRaises(OSError):
+            helper.ask(self.hub_url, PI, secret, [])
+
+    def ask(self, secret, device=PI, nonce=None, signed_as=None):
+        nonce = nonce or signing.new_nonce()
+        body, signature = signing.pack(secret, signing.QUESTION, signed_as or device, nonce, {"results": []})
+        return self.call("/api/remote/ask", body, {"X-Fleet-Device": device, "X-Fleet-Nonce": nonce, "X-Fleet-Signature": signature})
+
+    def test_made_up_borrowed_and_copied_questions_get_nothing(self):
+        secret, other = self.pair(), self.pair(OTHER)
+        self.sign_in()
+        self.call("/api/remote/do", {"ids": [PI], "action": "find-me"})
+        refused = (403, {"error": "refused"})
+        self.assertEqual(self.ask(signing.new_secret()), refused)
+        self.assertEqual(self.ask(other), refused)  # One Pi can't collect another's work.
+        self.assertEqual(self.ask(other, signed_as=OTHER), refused)
+        self.assertEqual(self.ask(secret, device="f" * 16), refused)
+        self.assertEqual(self.call("/api/remote/ask", b"{}"), refused)
+        self.assertEqual(self.states(), ["waiting"])  # Still there for the real Pi.
+        nonce = signing.new_nonce()
+        self.assertEqual(len(self.ask(secret, nonce=nonce)[1]["actions"]), 1)
+        self.assertEqual(self.ask(secret, nonce=nonce), refused)
+
+    def test_the_pi_ignores_a_forged_or_older_answer(self):
+        secret = signing.new_secret()
+        order = {"actions": [{"id": "1", "action": "find-me", "args": {}}]}
+        old = signing.pack(secret, signing.ANSWER, PI, signing.new_nonce(), order)  # Genuine once, for another question.
+        forged = signing.pack(signing.new_secret(), signing.ANSWER, PI, signing.new_nonce(), order)
+        for body, signature in (old, forged, (old[0], None)):
+            work = mock.Mock(return_value=(True, ""))
+            with mock.patch.object(helper, "post", return_value=(body, {"X-Fleet-Signature": signature})), \
+                    mock.patch.dict(helper.DOES, {"find-me": work}), mock.patch("builtins.print"):
+                helper.run("http://192.0.2.1:8742", PI, secret, sleep=lambda s: None, rounds=1)
+            work.assert_not_called()
+
+    def test_one_pi_cant_report_anothers_result(self):
+        self.pair()
+        other = self.pair(OTHER)
+        entry = self.remote.request([PI], "find-me", {}, {}, "192.0.2.1")[0]
+        helper.ask(self.hub_url, OTHER, other, [{"id": entry["id"], "ok": True, "text": "fake"}])
+        self.assertEqual(self.states(), ["waiting"])
+
+    def test_joining_needs_the_token_a_known_pi_and_the_owners_ok(self):
+        body = json.dumps({"id": PI, "secret": signing.new_secret()}).encode()
+        good = {"Authorization": f"Bearer {TOKEN}"}
+        self.assertEqual(self.call("/api/remote/join", body)[0], 401)
+        self.assertEqual(self.call("/api/remote/join", body, {**good, "Origin": "http://evil.example"})[0], 400)
+        self.assertEqual(self.call("/api/remote/join", body.replace(PI.encode(), b"f" * 16), good)[0], 409)
+        for bad in (b"[]", b"{}", b"nope", b'{"id": [], "secret": 1}', body.replace(b'"secret": "', b'"secret": "zz')):
+            self.assertEqual(self.call("/api/remote/join", bad, good)[0], 400, bad[:30])
+        self.assertEqual(self.call("/api/remote/join", body, good), (200, {"state": "waiting"}))
+        self.assertEqual(self.remote.status()["on"], [])
+
+    def test_a_request_swapped_in_after_the_owner_looked_is_refused(self):
+        real, fake = signing.new_secret(), signing.new_secret()
+        self.remote.ask_to_join(PI, "test-pi", real)
+        self.remote.ask_to_join(PI, "test-pi", fake)  # Arrives while the owner reads the first code.
+        with self.assertRaises(remote.RemoteError):
+            self.remote.allow(PI, signing.pairing_code(real))
+        self.assertEqual(self.remote.status()["on"], [])
+
+    def test_a_new_request_doesnt_cut_off_a_pi_thats_on(self):
+        secret = self.pair()
+        self.remote.ask_to_join(PI, "test-pi", signing.new_secret())
+        self.assertEqual(helper.ask(self.hub_url, PI, secret, []), [])
+
+    def test_requests_run_out_and_forgetting_a_pi_drops_its_work(self):
+        late = signing.new_secret()
+        self.remote.ask_to_join(OTHER, "other-pi", late)
+        self.now[0] += remote.PENDING_SECONDS + 1
+        self.assertEqual(self.remote.status()["waiting"], [])
+        with self.assertRaises(remote.RemoteError):
+            self.remote.allow(OTHER, signing.pairing_code(late))
+        secret = self.pair()
+        self.remote.request([PI], "find-me", {}, {}, "192.0.2.1")
+        self.remote.forget(PI)
+        self.assertEqual(self.states(), ["dropped"])
+        with self.assertRaises(OSError):
+            helper.ask(self.hub_url, PI, secret, [])
+
+    def test_odd_requests_are_refused_plainly(self):
+        self.pair()
+        self.sign_in()
+        for body in ({"ids": [PI], "action": "reboot; rm -rf /"}, {"ids": [], "action": "find-me"}, {"ids": PI, "action": "find-me"},
+                     {"ids": [[]], "action": "find-me"}, {"ids": [PI, PI], "action": "find-me"},
+                     {"ids": [PI], "action": "find-me", "args": {"x": "y"}}):
+            with self.subTest(body=body):
+                self.assertEqual(self.call("/api/remote/do", body)[0], 400)
+        for path in ("/api/remote/allow", "/api/remote/forget"):
+            self.assertIn(self.call(path, {"id": [], "code": {}})[0], (400, 409), path)
+        self.assertEqual(self.call("/api/remote/do", {"ids": [OTHER], "action": "find-me"})[0], 409)
+        self.assertEqual(self.states(), [])
+
+
+class LateAndBrokenTests(HubCase):
+    def test_a_pi_that_was_away_never_does_old_work(self):
+        secret = self.pair()
+        self.remote.request([PI], "find-me", {}, {}, "192.0.2.1")
+        self.now[0] += remote.PICKUP_SECONDS + 1
+        self.assertEqual(helper.ask(self.hub_url, PI, secret, []), [])
+        self.assertEqual(self.states(), ["missed"])
+
+    def test_a_restarted_hub_forgets_the_queue_but_not_the_pis(self):
+        secret = self.pair()
+        self.remote.request([PI], "find-me", {}, {}, "192.0.2.1")
+        self.start()
+        self.assertEqual(self.states(), ["lost"])
+        self.assertEqual(helper.ask(self.hub_url, PI, secret, []), [])
+
+    def test_a_damaged_file_locks_remote_and_says_so(self):
+        for text in ("{oops", "[]", '{"devices": {"abcdef0123456789": "short"}}'):
+            (self.folder / "remote.json").write_text(text)
+            self.start()
+            self.sign_in()
+            self.assertIn("remote.json", self.call("/api/remote")[1]["problem"])
+            self.assertEqual(self.call("/api/remote/do", {"ids": [PI], "action": "find-me"})[0], 503)
+            self.assertEqual((self.folder / "remote.json").read_text(), text)  # Left for the owner, never overwritten.
+
+    def test_a_failed_save_changes_nothing(self):
+        secret = signing.new_secret()
+        self.remote.ask_to_join(PI, "test-pi", secret)
+        with mock.patch.object(remote, "_write", side_effect=OSError), self.assertRaises(OSError):
+            self.remote.allow(PI, signing.pairing_code(secret))
+        self.assertEqual(self.remote.status()["on"], [])
+
+    def test_the_log_is_kept_90_days(self):
+        self.pair()
+        self.remote.request([PI], "find-me", {}, {}, "192.0.2.1")
+        self.now[0] += remote.LOG_SECONDS + 1
+        self.remote.request([PI], "find-me", {}, {}, "192.0.2.1")
+        self.assertEqual(len(json.loads((self.folder / "remote-log.json").read_text())), 1)
+
+
+class HelperTests(unittest.TestCase):
+    def light(self, name, trigger):
+        folder = Path(tempfile.mkdtemp())
+        (folder / name).mkdir()
+        (folder / name / "trigger").write_text(trigger)
+        return folder
+
+    def test_find_me_blinks_then_puts_the_light_back(self):
+        for name in ("ACT", "led0"):
+            leds = self.light(name, "none timer [mmc0] heartbeat\n")
+            during, trigger = [], leds / name / "trigger"
+            with mock.patch.object(helper, "LEDS", leds):
+                ok, _ = helper.find_me({}, sleep=lambda s, seen=during, t=trigger: seen.append(t.read_text()))
+            self.assertEqual((ok, during, (leds / name / "trigger").read_text()), (True, ["timer"], "mmc0"))
+
+    def test_a_failing_or_unknown_action_is_reported_not_fatal(self):
+        def breaks(_args):
+            raise ValueError("inside the action")
+        with mock.patch.dict(helper.DOES, {"find-me": breaks}):
+            self.assertEqual(helper.do({"id": "1", "action": "find-me", "args": {}})["text"], "It didn't work (ValueError).")
+        for item in ({"id": "1", "action": "format-disk", "args": {}}, {}, None, "x"):
+            self.assertFalse(helper.do(item)["ok"])
+
+    def test_redirects_are_not_followed(self):
+        self.assertIsNone(helper.NoRedirects().redirect_request(None, None, 302, "", {}, "http://192.0.2.9/"))
+
+    def test_remote_is_off_until_someone_turns_it_on_at_the_pi(self):
+        command = (ROOT / "install" / "mindful-fleet").read_text()
+        installer = (ROOT / "install" / "install-reporter.sh").read_text()
+        self.assertIn("mindful_fleet_remote.py", installer)
+        self.assertIsNone(re.search(r"systemctl (enable|start|restart) .*mindful-fleet-remote", installer))
+        start = command.index("Description=MindfulFleet remote helper")
+        unit = command[start:command.index("WantedBy=multi-user.target", start)]
+        for line in ("NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet="):
+            self.assertIn(line, unit)
+
+
+if __name__ == "__main__":
+    unittest.main()

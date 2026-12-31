@@ -12,6 +12,7 @@
 #   mindful-fleet tidy           free up space (asks first); 'tidy undo' removes the log cap it can add
 #   mindful-fleet wifi-watchdog on|off|status   reconnect Wi-Fi by itself when this Pi loses the router
 #   mindful-fleet plan owner|free|status       turn the paid features (History) on for the owner's own hub
+#   mindful-fleet remote on|off|status         let the dashboard's buttons work on this Pi (off unless you turn it on)
 #   mindful-fleet pool-test [pool:port]        check the mining pool answers from this Pi (changes nothing)
 set -euo pipefail
 
@@ -177,6 +178,58 @@ EOF
       *) echo "Usage: mindful-fleet wifi-watchdog on | off | status" >&2; exit 1 ;;
     esac
     ;;
+  remote)
+    UNIT=mindful-fleet-remote
+    KEY=/etc/mindful-fleet/remote.key
+    TOOL=/opt/mindful-fleet/tools/mindful_fleet_remote.py
+    case "${2:-status}" in
+      on)
+        need_root
+        [[ -f "$TOOL" ]] || { echo "Update MindfulFleet first: sudo mindful-fleet update" >&2; exit 1; }
+        [[ -f /etc/mindful-fleet/reporter.env ]] || { echo "This computer doesn't report to a hub yet. Add it to the dashboard first." >&2; exit 1; }
+        MINDFUL_FLEET_HUB="$(sed -n 's/^MINDFUL_FLEET_HUB=//p' /etc/mindful-fleet/reporter.env | tail -1)" \
+          MINDFUL_FLEET_TOKEN="$(sed -n 's/^MINDFUL_FLEET_TOKEN=//p' /etc/mindful-fleet/reporter.env | tail -1)" \
+          python3 "$TOOL" join || exit 1
+        # It runs as root because later actions restart services. It only talks out to the hub, listens on nothing, and
+        # does only the named, signed actions.
+        cat > "/etc/systemd/system/$UNIT.service" <<'EOF'
+[Unit]
+Description=MindfulFleet remote helper (does the dashboard's signed actions on this Pi)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/mindful-fleet/reporter.env
+ExecStart=/usr/bin/python3 /opt/mindful-fleet/tools/mindful_fleet_remote.py run
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        systemctl daemon-reload
+        systemctl enable "$UNIT" >/dev/null 2>&1
+        systemctl restart "$UNIT"
+        ;;
+      off)
+        need_root
+        systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
+        rm -f "$KEY" "/etc/systemd/system/$UNIT.service"
+        systemctl daemon-reload
+        echo "Remote is off. This Pi ignores the dashboard's buttons, and its secret is deleted."
+        ;;
+      status)
+        if systemctl is-active "$UNIT" >/dev/null 2>&1; then echo "Remote: on"; else echo "Remote: off"; fi
+        ;;
+      *) echo "Usage: mindful-fleet remote on | off | status" >&2; exit 1 ;;
+    esac
+    ;;
   update)
     need_root
     LATEST="$(latest)" || { echo "Couldn't check for updates." >&2; exit 1; }
@@ -193,7 +246,7 @@ EOF
     curl -fsSL --proto "=https" --tlsv1.2 "https://raw.githubusercontent.com/$REPO/$CHANNEL/install.sh" | MINDFUL_FLEET_CHANNEL="$CHANNEL" bash -s -- update
     ;;
   *)
-    echo "Usage: mindful-fleet status | update | hold | skip | resume | every hourly|6h|daily|weekly | xmrig | password [off] | tidy [undo] | wifi-watchdog on|off|status | plan owner|free|status" >&2
+    echo "Usage: mindful-fleet status | update | hold | skip | resume | every hourly|6h|daily|weekly | xmrig | password [off] | tidy [undo] | wifi-watchdog on|off|status | plan owner|free|status | remote on|off|status" >&2
     exit 1
     ;;
 esac
