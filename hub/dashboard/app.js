@@ -1134,8 +1134,7 @@ async function refresh() {
       return;
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const { pis, version: hubVersion, latest_version: latest, password_set: passwordSet, plan: planNow, history: info } = await response.json();
-    showVersion(hubVersion, latest);
+    const { pis, version: hubVersion, latest_version: latest, password_set: passwordSet, plan: planNow, history: info, updating } = await response.json();
     setUpAccount(!!passwordSet);
     if (planNow && planNow.plus !== plan.plus) {
       plan = planNow;
@@ -1150,6 +1149,7 @@ async function refresh() {
     historyInfo = info || null;
     latestPis = pis;
     latestVersion = latest;
+    showVersion(hubVersion, latest, updating);
     connection.hidden = true;
     document.getElementById("empty").hidden = pis.length > 0;
     document.getElementById("summary").textContent = pis.length ? headline(pis) : "Your fleet is empty.";
@@ -1376,13 +1376,46 @@ function setUpRegion() {
   show();
 }
 
-function showVersion(version, latest) {
+function updateWords(updating) {
+  if (updating.phase === "first") return `Updating to ${updating.target}: ${updating.first} goes first. The others start once it's back and well.`;
+  if (updating.phase === "rest") {
+    const done = updating.pis.filter((pi) => pi.state === "done").length;
+    return `Updating to ${updating.target}: ${done} of ${updating.pis.length} done.`;
+  }
+  if (updating.phase === "hub") return `Updating to ${updating.target}: the hub is last. This page may stop for a minute.`;
+  return updating.text;
+}
+
+function showVersion(version, latest, updating) {
   const bar = document.getElementById("version-bar");
   if (!version) return;
-  bar.textContent = !latest ? `MindfulFleet ${version}`
-    : versionBelow(version, latest) ? `MindfulFleet ${version} · ${latest} is available. Each computer installs it at its next update check, or run sudo mindful-fleet update on it.`
-      : `MindfulFleet ${version} · Up to date`;
+  const running = updating && ["first", "rest", "hub"].includes(updating.phase);
+  const behind = latest && (versionBelow(version, latest) || latestPis.some((pi) => versionBelow(pi.reporter_version, latest)));
+  const words = running ? `MindfulFleet ${version} · ${updateWords(updating)}`
+    : `MindfulFleet ${version}${!latest ? "" : behind ? ` · ${latest} is available.` : " · Up to date"}`
+      + (updating && updating.phase === "stopped" ? ` ${updating.text}` : "");
+  if (bar.dataset.words !== words) { // Rebuilt only on a change, so a click is never lost under the pointer.
+    bar.dataset.words = words;
+    bar.replaceChildren(el("span", "", words));
+    if (behind && !running) bar.append(" ", updateAllButton());
+  }
   bar.hidden = false;
+}
+
+function updateAllButton() {
+  const update = button("Update all", "Update every computer to the newest version, one first", async () => {
+    update.disabled = true;
+    try {
+      const { ok, status, data } = await sendJson("/api/update-all", {});
+      if (status === 401) signedOut();
+      else if (!ok) toast(data.error || "That didn't work. Try again in a moment.");
+    } catch {
+      toast("Can't reach the hub. Check it's switched on, then try again.");
+    }
+    update.disabled = false;
+    void refresh();
+  });
+  return update;
 }
 
 /* #70: an eye button next to every password box, to see what you typed. */

@@ -191,7 +191,8 @@ EOF
           MINDFUL_FLEET_TOKEN="$(sed -n 's/^MINDFUL_FLEET_TOKEN=//p' /etc/mindful-fleet/reporter.env | tail -1)" \
           python3 "$TOOL" join || exit 1
         # It runs as root because later actions restart services. It only talks out to the hub, listens on nothing, and
-        # does only the named, signed actions.
+        # does only the named, signed actions. The two capabilities are what systemd asks of anyone who stops a service or
+        # restarts the computer.
         cat > "/etc/systemd/system/$UNIT.service" <<'EOF'
 [Unit]
 Description=MindfulFleet remote helper (does the dashboard's signed actions on this Pi)
@@ -207,7 +208,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-CapabilityBoundingSet=
+StateDirectory=mindful-fleet-remote
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_BOOT
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
@@ -234,7 +236,8 @@ EOF
     need_root
     LATEST="$(latest)" || { echo "Couldn't check for updates." >&2; exit 1; }
     CURRENT="$(installed)"
-    if [ "${2:-}" = "--auto" ]; then
+    # --auto: the daily check. --asked: Update all on the dashboard. Both leave a computer on hold alone.
+    if [ "${2:-}" = "--auto" ] || [ "${2:-}" = "--asked" ]; then
       [ "$(setting AUTO_UPDATE)" = off ] && { echo "Updates are on hold."; exit 0; }
       [ "$LATEST" = "$(setting SKIP_VERSION)" ] && { echo "Skipping $LATEST as asked."; exit 0; }
     fi

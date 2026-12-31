@@ -30,6 +30,7 @@ import auth  # noqa: E402
 import discover  # noqa: E402
 import health  # noqa: E402
 import plan as plans  # noqa: E402
+import updates  # noqa: E402
 from averages import History  # noqa: E402
 
 # History and Export live in the Plus pack (packs/plus), outside the free hub (D-111). It goes ahead of the hub's own
@@ -449,6 +450,12 @@ class Fleet:
         with self._lock:
             return {pi_id: p["report"]["hostname"] for pi_id, p in self._pis.items()}
 
+    def versions(self):
+        """What Update all needs to know about each computer."""
+        with self._lock:
+            return [{"id": i, "name": p["report"]["hostname"], "version": p["report"].get("reporter_version"),
+                     "last_seen": p["last_seen"]} for i, p in self._pis.items()]
+
     def known_addresses(self):
         """{address: name} for every computer that reports, for Find my Pis."""
         with self._lock:
@@ -634,10 +641,11 @@ def _local_text(seconds):
 
 
 def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discovery=None, history=None, plan=None,
-                 allowed_hosts=(), remote=None):
+                 allowed_hosts=(), remote=None, updating=None):
     """passwords is an auth.Auth. Without one, or before a password is set, the dashboard is open, as before 0.3.0.
     discovery is a discover.Discovery for the Find my Pis button. history is a history_store.HistoryStore and
-    plan a plan.Plan: History needs Plus, and exporting it needs Pro. remote is a remote.Remote for remote actions."""
+    plan a plan.Plan: History needs Plus, and exporting it needs Pro. remote is a remote.Remote for remote actions,
+    and updating an updates.UpdateAll for the Update all button."""
     plan = plan or plans.Plan(fixed="free")
     exporting = threading.Semaphore(1)  # One export at a time: each can take a minute and a lot of space on a Pi.
     class Handler(BaseHTTPRequestHandler):
@@ -756,6 +764,19 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             if wait:
                 return self._json(429, {"error": text, "wait": wait}, headers=[("Retry-After", str(wait))])
             return self._json(400, {"error": text})
+
+        def _update_all(self):
+            """Update all. It can only start the official update, so it needs signing in but not the Remote unlock (D-061)."""
+            if not self._signed_in():
+                self.close_connection = True
+                return self._refuse_signed_out()
+            if self._read_json(MAX_AUTH_BYTES) is None:
+                return None
+            try:
+                problem = updating.start(fleet.latest_version, fleet.versions())
+            except OSError:
+                return self._json(500, {"error": "couldn't save"})
+            return self._json(409, {"error": problem}) if problem else self._json(200, {"updating": updating.status()})
 
         # ---------- remote actions (hub/remote.py) ----------
 
@@ -1071,7 +1092,8 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 return self._refuse_signed_out()
             if path == "/api/fleet":
                 self._json(200, {**fleet.snapshot(), "password_set": bool(passwords and passwords.has_password()),
-                                 "plan": plan.current(), "history": self._history_status()})
+                                 "plan": plan.current(), "history": self._history_status(),
+                                 "updating": updating.status() if updating else None})
             elif path.startswith("/api/history/"):
                 self._history_get(path, urllib.parse.parse_qs(self.path.partition("?")[2]))
             elif path == "/api/history":
@@ -1155,6 +1177,8 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             # Read errors close the connection, since the body may be unread.
             if passwords is not None and self.path in ("/api/sign-in", "/api/sign-out", "/api/password"):
                 return self._auth_post(self.path)
+            if updating is not None and self.path == "/api/update-all":
+                return self._update_all()
             if self.path == "/api/remote/join":
                 return self._remote_join()
             if self.path == "/api/remote/ask":
@@ -1191,7 +1215,8 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 return self._json(507, {"error": "fleet is full"})
             if history is not None and plan.current()["plus"]:
                 history.add(report)
-            self._json(200, {"ok": True})
+            target = updating.heard(report["id"], report["reporter_version"]) if updating else None
+            self._json(200, {"ok": True, **({"update": target} if target else {})})
 
     return Handler
 
@@ -1367,12 +1392,16 @@ def main(argv=None):
             history = None
     remote = None
     if remote_actions is not None and not args.demo and args.state:
-        remote = remote_actions.Remote(Path(args.state).parent)
+        remote = remote_actions.Remote(Path(args.state).parent, hub_id=updates.own_id())
         if remote.broken:
             print(remote.broken, file=sys.stderr, flush=True)
+    updating = None
+    if args.state and not args.demo:
+        updating = updates.UpdateAll(Path(args.state).with_name("update-all.json"), VERSION, updates.own_id(),
+                                     f"/run/{HUB_SERVICE}/update")
     allowed = allowed_hosts_setting(setting("ALLOWED_HOSTS")) + own_names()
     handler = make_handler(fleet, token, passwords=passwords, discovery=discover.Discovery(finder), allowed_hosts=allowed,
-                           history=history, plan=plan, remote=remote)
+                           history=history, plan=plan, remote=remote, updating=updating)
     server = ThreadingHTTPServer((args.host, args.port), handler)
     server.daemon_threads = True
 

@@ -9,7 +9,9 @@ Standard library only.
 """
 import json
 import os
+import re
 import socket
+import subprocess  # nosec B404 - fixed commands only, never a shell
 import sys
 import time
 import urllib.error
@@ -27,6 +29,10 @@ POLL_SECONDS = 5
 MAX_POLL_GAP = 60  # When the hub can't be reached, ask less and less often, up to this.
 BLINK_SECONDS = 30
 LEDS = Path("/sys/class/leds")
+PROC = Path("/proc")
+MINER_NOTE = Path("/var/lib/mindful-fleet-remote/miner-service")  # Which service to start again after a pause.
+UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9@_.:-]{0,120}\.service")
+AFTER_SECONDS = 60  # A reboot or shutdown happens only this soon after it was asked for, never later by surprise.
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -88,22 +94,109 @@ def find_me(_args, sleep=time.sleep):
     return True, f"Blinked the green light for {BLINK_SECONDS} seconds."
 
 
-DOES = {"find-me": find_me}
+def systemctl(*args):
+    """Run systemctl with fixed arguments. Returns (worked, output)."""
+    try:
+        done = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=60, check=False)  # noqa: S603, S607 - fixed command
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, type(error).__name__
+    return done.returncode == 0, (done.stdout or done.stderr).strip()[:200]
+
+
+def running_miner():
+    """The systemd service XMRig runs in, or None. A service is only trusted to be the miner's own when XMRig is its main
+    program or its name says so, so pausing can never stop something else, such as a login session."""
+    for folder in PROC.glob("[0-9]*"):
+        try:
+            args = (folder / "cmdline").read_bytes().split(b"\0")
+            if b"xmrig" not in os.path.basename(args[0]).lower():
+                continue
+            path = (folder / "cgroup").read_text().strip().splitlines()[-1].split(":", 2)[2]
+        except (OSError, IndexError):
+            continue
+        unit = path.rsplit("/", 1)[-1]
+        if not path.startswith("/system.slice/") or not UNIT_NAME.fullmatch(unit) or unit.startswith("mindful-fleet"):
+            continue
+        main = systemctl("show", "--property=MainPID", "--value", "--", unit)[1]
+        if main == folder.name or "xmrig" in unit.lower() or "miner" in unit.lower():
+            return unit
+    return None
+
+
+def noted_miner():
+    try:
+        unit = MINER_NOTE.read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return None
+    return unit if UNIT_NAME.fullmatch(unit) and not unit.startswith("mindful-fleet") else None
+
+
+NO_MINER = "XMRig isn't running as a service here, so MindfulFleet can't control it."
+
+
+def pause_mining(_args):
+    unit = running_miner()
+    if not unit:
+        return False, "The miner is already paused." if noted_miner() else NO_MINER
+    MINER_NOTE.write_text(unit + "\n", encoding="ascii")  # First, so Resume always knows what to start.
+    ok, words = systemctl("stop", "--", unit)
+    return ok, f"Paused {unit}." if ok else f"Couldn't stop {unit}: {words}"
+
+
+def resume_mining(_args):
+    unit = running_miner()
+    if unit:
+        return True, f"{unit} is already running."
+    unit = noted_miner()
+    if not unit:
+        return False, "Nothing to resume: mining wasn't paused from here."
+    ok, words = systemctl("start", "--", unit)
+    if ok:
+        MINER_NOTE.unlink(missing_ok=True)
+    return ok, f"Started {unit}." if ok else f"Couldn't start {unit}: {words}"
+
+
+def restart_miner(_args):
+    unit = running_miner()
+    if not unit:
+        return False, "The miner is paused. Press Resume mining instead." if noted_miner() else NO_MINER
+    ok, words = systemctl("restart", "--", unit)
+    return ok, f"Restarted {unit}." if ok else f"Couldn't restart {unit}: {words}"
+
+
+def restart_reporter(_args):
+    ok, words = systemctl("restart", "mindful-fleet-reporter.service")
+    return ok, "Restarted the reporter." if ok else f"Couldn't restart the reporter: {words}"
+
+
+# These two answer first and act once the hub has the answer, or the dashboard would never hear about it.
+
+def reboot(_args):
+    return True, "Restarting now. Its card comes back in a minute or two.", lambda: systemctl("reboot")
+
+
+def shut_down(_args):
+    return True, "Shutting down now. Wait 30 seconds before you unplug it.", lambda: systemctl("poweroff")
+
+
+DOES = {"find-me": find_me, "pause-mining": pause_mining, "resume-mining": resume_mining, "restart-miner": restart_miner,
+        "restart-reporter": restart_reporter, "reboot": reboot, "shut-down": shut_down}
 
 
 def do(item):
-    """Do one action from a signed answer. Returns its result; never raises."""
+    """Do one action from a signed answer. Returns (its result, what to do once the hub has that result); never raises."""
     ident = item.get("id") if isinstance(item, dict) else None
     try:
         action, args = actions.checked(item.get("action"), item.get("args"))
         work = DOES[action.name]
     except (AttributeError, KeyError, ValueError):
-        return {"id": ident, "ok": False, "text": "This Pi doesn't know that action. Update MindfulFleet on it, then try again."}
+        return {"id": ident, "ok": False,
+                "text": "This Pi doesn't know that action. Update MindfulFleet on it, then try again."}, None
     try:
-        ok, text = work(args)
+        ok, text, *after = work(args)
     except Exception as error:  # noqa: BLE001 - one failed action never stops the helper
-        ok, text = False, f"It didn't work ({type(error).__name__})."
-    return {"id": ident, "ok": ok, "text": text}
+        ok, text, after = False, f"It didn't work ({type(error).__name__}).", []
+    return {"id": ident, "ok": ok, "text": text}, after[0] if ok and after else None
 
 
 def ask(hub, device, secret, results):
@@ -117,17 +210,29 @@ def ask(hub, device, secret, results):
     return wanted if isinstance(wanted, list) else []
 
 
-def run(hub, device, secret, sleep=time.sleep, rounds=None):
+def run(hub, device, secret, sleep=time.sleep, rounds=None, clock=time.monotonic):
     results, gap, said = [], POLL_SECONDS, None
+    after, asked_at = None, 0
     while rounds is None or rounds > 0:
         rounds = None if rounds is None else rounds - 1
+        if after and clock() - asked_at > AFTER_SECONDS:
+            after = None  # Too late: doing it now would be a surprise. Say so instead.
+            results[-1].update(ok=False, text="The hub couldn't be reached in time, so this wasn't done.")
         try:
             wanted = ask(hub, device, secret, results)
             results, gap = [], POLL_SECONDS  # The signed answer means the hub has them.
             if said:
                 print("Back in touch with the hub.", flush=True)
             said = None
-            results = [do(item) for item in wanted]
+            if after:
+                doing, after = after, None
+                doing()
+            for item in wanted:
+                result, then = do(item)
+                results.append(result)
+                if then:
+                    after, asked_at = then, clock()
+                    break  # Nothing else starts once it's going down.
             if results:
                 continue  # Say how it went straight away.
         except (OSError, ValueError) as error:

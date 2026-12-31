@@ -365,9 +365,38 @@ class HelperTests(unittest.TestCase):
         def breaks(_args):
             raise ValueError("inside the action")
         with mock.patch.dict(helper.DOES, {"find-me": breaks}):
-            self.assertEqual(helper.do({"id": "1", "action": "find-me", "args": {}})["text"], "It didn't work (ValueError).")
+            self.assertEqual(helper.do({"id": "1", "action": "find-me", "args": {}})[0]["text"], "It didn't work (ValueError).")
         for item in ({"id": "1", "action": "format-disk", "args": {}}, {}, None, "x"):
-            self.assertFalse(helper.do(item)["ok"])
+            self.assertFalse(helper.do(item)[0]["ok"])
+
+    def going(self, name, minutes_late=0):
+        """Runs the helper's loop with a pretend hub. Returns (systemctl calls, results the hub got)."""
+        secret, now, heard, calls = signing.new_secret(), [0.0], [], []
+        orders = [[{"id": "1", "action": name, "args": {}}], []]
+
+        def pretend_hub(_hub, _device, _secret, results):
+            if results and minutes_late and now[0] < minutes_late * 60:
+                now[0] += 30
+                raise OSError("away")
+            heard.extend(dict(r) for r in results)
+            calls.append(("told", len(results)))
+            return orders.pop(0) if orders else []
+        with mock.patch.object(helper, "ask", pretend_hub), mock.patch("builtins.print"), \
+                mock.patch.object(helper, "systemctl", lambda *a: calls.append(a) or (True, "")):
+            helper.run("http://192.0.2.1", PI, secret, sleep=lambda s: None, rounds=8, clock=lambda: now[0])
+        return calls, heard
+
+    def test_reboot_and_shut_down_tell_the_hub_first_and_happen_once(self):
+        for name, verb in (("reboot", "reboot"), ("shut-down", "poweroff")):
+            calls, heard = self.going(name)
+            self.assertEqual(calls[:3], [("told", 0), ("told", 1), (verb,)])
+            self.assertEqual(calls.count((verb,)), 1)
+            self.assertTrue(heard[0]["ok"])
+
+    def test_a_late_reboot_never_happens_and_says_so(self):
+        calls, heard = self.going("reboot", minutes_late=3)
+        self.assertNotIn(("reboot",), calls)
+        self.assertEqual((heard[0]["ok"], heard[0]["text"]), (False, "The hub couldn't be reached in time, so this wasn't done."))
 
     def test_redirects_are_not_followed(self):
         self.assertIsNone(helper.NoRedirects().redirect_request(None, None, 302, "", {}, "http://192.0.2.9/"))
@@ -379,8 +408,62 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(re.search(r"systemctl (enable|start|restart) .*mindful-fleet-remote", installer))
         start = command.index("Description=MindfulFleet remote helper")
         unit = command[start:command.index("WantedBy=multi-user.target", start)]
-        for line in ("NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet="):
+        for line in ("NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_BOOT\n"):
             self.assertIn(line, unit)
+
+
+class MinerTests(unittest.TestCase):
+    """Pausing finds the miner's own service and can never stop anything else."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.proc, self.note, self.calls = Path(folder.name) / "proc", Path(folder.name) / "note", []
+        self.proc.mkdir()
+        self.main_pid = "0"
+        for name, value in (("PROC", self.proc), ("MINER_NOTE", self.note), ("systemctl", self.systemctl)):
+            patch = mock.patch.object(helper, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def systemctl(self, *args):
+        if args[0] == "show":
+            return True, self.main_pid
+        self.calls.append(args)
+        return True, ""
+
+    def process(self, pid, program, cgroup):
+        (self.proc / pid).mkdir()
+        (self.proc / pid / "cmdline").write_bytes(program + b"\0--config=x\0")
+        (self.proc / pid / "cgroup").write_text(f"0::{cgroup}\n")
+
+    def test_pause_restart_and_resume(self):
+        self.process("41", b"/usr/bin/python3", "/system.slice/other.service")
+        self.process("42", b"/home/pi/xmrig/xmrig", "/system.slice/monero.service")
+        self.main_pid = "42"
+        self.assertEqual(helper.restart_miner({}), (True, "Restarted monero.service."))
+        self.assertEqual(helper.pause_mining({}), (True, "Paused monero.service."))
+        (self.proc / "42" / "cmdline").write_bytes(b"")  # It stopped.
+        self.assertFalse(helper.pause_mining({})[0])
+        self.assertFalse(helper.restart_miner({})[0])
+        self.assertEqual(helper.resume_mining({}), (True, "Started monero.service."))
+        self.assertEqual(self.calls, [(verb, "--", "monero.service") for verb in ("restart", "stop", "start")])
+        self.assertFalse(helper.resume_mining({})[0])  # The note is gone once it's running again.
+
+    def test_nothing_else_is_ever_stopped(self):
+        own = "/user.slice/user-1000.slice/"
+        for number, cgroup in enumerate((own + "user@1000.service/app.slice/xmrig.service", own + "session-3.scope", "/",
+                                         "/system.slice/web.service", "/system.slice/mindful-fleet-hub.service",
+                                         "/system.slice/bad;name.service")):
+            self.process(str(50 + number), b"xmrig", cgroup)
+        self.assertEqual(helper.pause_mining({}), (False, helper.NO_MINER))
+        self.assertEqual(self.calls, [])
+
+    def test_a_tampered_note_is_ignored(self):
+        for text in ("mindful-fleet-hub.service", "--now", "a b.service", "../x.service", ""):
+            self.note.write_text(text)
+            self.assertFalse(helper.resume_mining({})[0], text)
+        self.assertEqual(self.calls, [])
 
 
 if __name__ == "__main__":

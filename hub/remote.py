@@ -46,7 +46,8 @@ def _write(path, data):
 
 
 class Remote:
-    def __init__(self, folder=None, clock=time.time):
+    def __init__(self, folder=None, clock=time.time, hub_id=None):
+        self._hub_id = hub_id
         self._keys_path = Path(folder) / "remote.json" if folder else None
         self._log_path = Path(folder) / "remote-log.json" if folder else None
         self._clock = clock
@@ -228,9 +229,10 @@ class Remote:
         with self._lock:
             self._tidy()
             now = self._clock()
-            return {"problem": self.broken, "on": sorted(self._secrets),
+            return {"problem": self.broken, "hub": self._hub_id, "on": sorted(self._secrets),
                     "waiting": [{"id": d, "name": p["name"], "code": signing.pairing_code(p["secret"])}
                                 for d, p in sorted(self._pending.items()) if p["until"] > now],
-                    "actions": [{"name": a.name, "label": a.label, "meaning": a.meaning, "changes": a.changes}
+                    "actions": [{"name": a.name, "label": a.label, "meaning": a.meaning, "changes": a.changes,
+                                 "confirm": a.confirm}
                                 for a in actions.ACTIONS.values()],
                     "log": copy.deepcopy(self._log[-50:][::-1])}

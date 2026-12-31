@@ -66,6 +66,7 @@ Wants=network-online.target
 User=mindful-fleet
 EnvironmentFile=/etc/mindful-fleet/reporter.env
 ExecStart=/usr/bin/python3 /opt/mindful-fleet/reporter/mindful_fleet_reporter.py
+RuntimeDirectory=mindful-fleet-reporter
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes

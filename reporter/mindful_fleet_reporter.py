@@ -492,6 +492,27 @@ def collect(hub_url, cpu_before, cpu_after, root="/", disk_path="/", run=subproc
     }
 
 
+MAX_ANSWER_BYTES = 4096
+UPDATE_REQUEST = "/run/mindful-fleet-reporter/update"
+
+
+def ask_for_update(answer, asked, path=UPDATE_REQUEST):
+    """When the hub's answer says to update, leave the request file that starts this Pi's own updater. Returns the
+    version asked for, so each one is asked for once. It only ever means "now": the updater installs the official release."""
+    try:
+        target = json.loads(answer).get("update")
+    except (ValueError, AttributeError, UnicodeDecodeError):
+        return asked
+    if not isinstance(target, str) or not re.fullmatch(r"\d{1,4}(\.\d{1,4}){1,3}", target) or target in (asked, VERSION):
+        return asked
+    try:
+        with open(path, "w", encoding="ascii") as f:
+            f.write(target + "\n")
+    except OSError as error:
+        print(f"couldn't start the update the hub asked for: {error}", file=sys.stderr, flush=True)
+    return target
+
+
 def send(hub_url, token, report, timeout=10):
     request = urllib.request.Request(  # noqa: S310 - main checks the hub address is http(s)
         hub_url.rstrip("/") + "/api/report",
@@ -500,7 +521,7 @@ def send(hub_url, token, report, timeout=10):
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - main checks the hub address is http(s)
-        return response.status
+        return response.read(MAX_ANSWER_BYTES)
 
 
 def main(argv=None):
@@ -529,6 +550,7 @@ def main(argv=None):
     previous = sample()
     time.sleep(1)
     failing = False
+    asked = None
     while True:
         current = sample()
         report = collect(args.hub or "", previous[0], current[0], net_before=previous[1], net_after=current[1],
@@ -541,7 +563,9 @@ def main(argv=None):
             print(json.dumps(report, indent=2))
             return 0
         try:
-            send(args.hub, token, report)
+            answer = send(args.hub, token, report)
+            if not args.once:
+                asked = ask_for_update(answer, asked)
             if failing:
                 print("reconnected to hub", flush=True)
             failing = False

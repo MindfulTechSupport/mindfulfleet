@@ -359,3 +359,5 @@ code { font-family: ui-monospace, monospace; }
 .remote-code { font-variant-numeric: tabular-nums; letter-spacing: .05em; }
 .remote-heading { margin: 14px 0 4px; font-size: 1rem; }
 #remote-unlock[hidden], #remote-open[hidden] { display: none; }
+.remote-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.remote-line .soft { flex-basis: 100%; }

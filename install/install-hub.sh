@@ -60,6 +60,7 @@ User=mindful-fleet
 EnvironmentFile=/etc/mindful-fleet/hub.env
 ExecStart=/usr/bin/python3 /opt/mindful-fleet/hub/mindful_fleet_hub.py
 StateDirectory=mindful-fleet
+RuntimeDirectory=mindful-fleet-hub
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes

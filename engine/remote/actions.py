@@ -7,10 +7,20 @@ Both ends check against this list: the hub before it queues an action, and the d
 from collections import namedtuple
 
 # args: {name: (allowed values)}. changes: whether it changes anything on the device.
-Action = namedtuple("Action", "name label args changes meaning")
+# confirm: what to ask before doing it, or "" when there is nothing to confirm.
+Action = namedtuple("Action", "name label args changes meaning confirm")
 
 ACTIONS = {action.name: action for action in (
-    Action("find-me", "Find me", {}, False, "Blinks the device's green light for 30 seconds"),
+    Action("find-me", "Find me", {}, False, "Blinks the device's green light for 30 seconds", ""),
+    Action("pause-mining", "Pause mining", {}, True, "Stops the miner's service until it's resumed or the device restarts",
+           "Mining stops until you press Resume mining or it restarts."),
+    Action("resume-mining", "Resume mining", {}, True, "Starts the miner's service again", ""),
+    Action("restart-miner", "Restart miner", {}, True, "Restarts the miner's service",
+           "Mining stops for a moment, then starts again."),
+    Action("restart-reporter", "Restart reporter", {}, True, "Restarts the service that sends readings to the hub", ""),
+    Action("reboot", "Reboot", {}, True, "Restarts the whole device cleanly", "Everything on it stops for a minute or two."),
+    Action("shut-down", "Shut down", {}, True, "Shuts the device down cleanly",
+           "It can't be turned back on from here: someone has to unplug it and plug it back in."),
 )}
 
 

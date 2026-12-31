@@ -91,8 +91,23 @@
       const list = make("ul", "find-pis-list");
       for (const id of shown.on) {
         const name = nameOf(id);
-        const buttons = shown.actions.map((action) => press(action.label, `${action.label}: ${name}`,
-          () => void send("/api/remote/do", { ids: [id], action: action.name }, `Asked ${name}. It picks this up within a few seconds.`)));
+        const buttons = shown.actions.map((action) => {
+          const node = press(action.label, `${action.label}: ${name}`, () => {
+            if (action.confirm && !node.dataset.sure) {
+              node.dataset.sure = "yes";
+              node.textContent = `Press again: ${action.label}`;
+              const hub = id === shown.hub && ["reboot", "shut-down"].includes(action.name) ? " This is your hub, so the dashboard goes off too." : "";
+              say(`${action.label} on ${name}? ${action.confirm}${hub}`);
+              setTimeout(() => { delete node.dataset.sure; node.textContent = action.label; }, 8000);
+              return;
+            }
+            delete node.dataset.sure;
+            node.textContent = action.label;
+            void send("/api/remote/do", { ids: [id], action: action.name }, `Asked ${name}. It picks this up within a few seconds.`);
+          });
+          node.title = action.meaning;
+          return node;
+        });
         const off = press("Turn off", `Turn remote off for ${name}`, () => {
           if (off.dataset.sure) {
             void send("/api/remote/forget", { id }, `Remote is off for ${name}. To turn it back on, run remote on at that Pi.`);

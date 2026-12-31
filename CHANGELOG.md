@@ -15,6 +15,8 @@
 - Region and units: Numbers (1,234.5, 1.234,5 or 1 234,5) and Week starts on (Monday, Sunday or Saturday). Both start out like your region, so US dashboards look the same. (#69)
 - History page: This week so far, counted from the day your week starts on.
 - Remote, the safety layer and its first button (Find me). Off unless you run `sudo mindful-fleet remote on` at a Pi and then allow it on the dashboard by matching a code. Every request and answer is signed with that Pi's own secret. The buttons unlock with the dashboard password for 15 minutes at a time. Pis ask the hub; nothing connects in to a Pi. Named actions only, never typed commands. What was done is kept 90 days on the hub.
+- Remote buttons: Pause mining, Resume mining, Restart miner, Restart reporter, Reboot and Shut down. Anything that stops something asks first. A reboot or shutdown happens within a minute of being asked for, or not at all.
+- Update all, in the bar at the bottom: one Pi goes first and has to stay well for a minute, then the rest, then the hub. If the first one doesn't come back, nothing else is touched. It only installs the official release, and leaves computers on hold alone. It reaches computers already on 0.3.0 or newer.
 
 ## 0.2.17 (2026-11-21)
 
