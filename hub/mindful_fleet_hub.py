@@ -29,10 +29,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import auth  # noqa: E402
 import discover  # noqa: E402
 import health  # noqa: E402
-import history_store  # noqa: E402
 import plan as plans  # noqa: E402
-import xlsx  # noqa: E402
 from averages import History  # noqa: E402
+
+# History and Export live in the Plus pack (packs/plus), outside the free hub (D-111). It goes ahead of the hub's own
+# folder, so an updated Pi never picks up the copies older versions kept there. The hub runs without the pack too.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "packs" / "plus"))
+try:
+    import history_store
+    import xlsx
+except ModuleNotFoundError as error:
+    if error.name not in ("history_store", "xlsx"):
+        raise
+    history_store = xlsx = None
 
 # The flavor (doc 22): this product's name, command, settings names, port and update address come from
 # flavors/<name> next to the hub's folder (/opt/mindful-fleet on a Pi, or the repository when run from source).
@@ -122,6 +131,8 @@ REGION_CHOICES = {
     "clock": ("auto", "12", "24"),
     "sizes": ("binary", "decimal"),
     "speed": ("bytes", "bits"),
+    "numbers": ("auto", "comma", "dot", "space"),
+    "week": ("auto", "mon", "sun", "sat"),
 }
 REGION_CURRENCIES = ("USD", "EUR", "GBP", "CAD", "AUD", "NZD", "CHF", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "JPY",
                      "CNY", "INR", "BRL", "MXN", "ZAR", "KRW", "SGD", "HKD", "PHP", "ILS", "TRY")
@@ -781,6 +792,10 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             return False
 
         def _history_get(self, path, query):
+            if history is None:
+                self._history_refusal()
+                return None
+
             def one(name):
                 return (query.get(name) or [""])[0]
             now = time.time()
@@ -1215,7 +1230,12 @@ def main(argv=None):
     stop = threading.Event()
     finder = (lambda known: discover.demo_results()) if args.demo else discover.find_pis
     if args.demo:
-        history, plan = history_store.HistoryStore(None), plans.Plan(fixed="demo")
+        plan = plans.Plan(fixed="demo")
+        history = history_store.HistoryStore(None) if history_store else None
+    elif history_store is None:
+        plan, history = plans.Plan(), None
+        print(f"History is off: the Plus pack (packs/plus) isn't on this hub. Run sudo {COMMAND} update to put it back.",
+              file=sys.stderr, flush=True)
     else:
         where = Path(args.state).with_name("history.db") if args.state else None
         plan = plans.Plan()

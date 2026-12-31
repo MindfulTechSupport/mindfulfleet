@@ -11,6 +11,9 @@
 - The flavor check now also requires a settings prefix (such as MINDFUL_FLEET_), since the hub reads its settings by it.
 - Windows and Mac cards: add each computer by name with its RustDesk ID. Connect opens your own RustDesk app at that computer, and Send files opens its file transfer. The hub saves names and IDs only, never passwords. No live readings on these cards yet.
 - Settings: Controls size is now a box you type in (50 to 150, normal is 100). The slider resized the panel it sat in, so it moved away from the pointer.
+- History and Export moved out of the free hub into the Plus pack (packs/plus). They work the same, and History already saved is kept. The hub now also runs without the pack.
+- Region and units: Numbers (1,234.5, 1.234,5 or 1 234,5) and Week starts on (Monday, Sunday or Saturday). Both start out like your region, so US dashboards look the same. (#69)
+- History page: This week so far, counted from the day your week starts on.
 
 ## 0.2.17 (2026-11-21)
 

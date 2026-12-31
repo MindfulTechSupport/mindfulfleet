@@ -419,8 +419,74 @@ class HubUsesFlavorTests(unittest.TestCase):
 
     def test_hub_installer_copies_the_engine_and_flavor(self):
         script = (ROOT / "install" / "install-hub.sh").read_text(encoding="utf-8")
-        self.assertIn("for part in engine addons flavors; do", script)
+        self.assertIn("for part in engine addons flavors packs; do", script)
         self.assertLess(script.index("# Fleet Engine files: end"), script.index("systemd/system/mindful-fleet-hub.service"))
+
+
+class PlusPackTests(unittest.TestCase):
+    """History and Export live in packs/plus, outside the free hub (D-111)."""
+
+    PEEK = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('h', sys.argv[1]); "
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); "
+            "print(getattr(m.history_store, '__file__', None), getattr(m.xlsx, '__file__', None))")
+
+    def peek(self, app):
+        import subprocess
+        done = subprocess.run([sys.executable, "-I", "-c", self.PEEK, str(app / "hub" / "mindful_fleet_hub.py")], cwd="/",
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout.split()
+
+    def test_an_installed_hub_uses_the_pack_not_an_older_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = HubUsesFlavorTests.app_copy(self, folder)
+            for name in ("history_store.py", "xlsx.py"):  # What 0.2.17 left beside the hub.
+                (app / "hub" / name).write_text("raise RuntimeError('an old copy was used')\n", encoding="utf-8")
+            self.assertEqual(self.peek(app), [str(app / "packs" / "plus" / n) for n in ("history_store.py", "xlsx.py")])
+
+    def test_the_installer_takes_the_older_copies_away(self):
+        script = (ROOT / "install" / "install-hub.sh").read_text(encoding="utf-8")
+        self.assertIn("rm -f /opt/mindful-fleet/hub/history_store.py /opt/mindful-fleet/hub/xlsx.py", script)
+        self.assertFalse((ROOT / "hub" / "history_store.py").exists())
+
+    def test_the_free_hub_runs_without_the_pack(self):
+        import http.client
+        import shutil
+        import socket
+        import subprocess
+        import time
+        with tempfile.TemporaryDirectory() as folder:
+            app = HubUsesFlavorTests.app_copy(self, folder)
+            shutil.rmtree(app / "packs")
+            self.assertEqual(self.peek(app), ["None", "None"])
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                port = free.getsockname()[1]
+            env = {"PATH": "/usr/bin:/bin", "MINDFUL_FLEET_TOKEN": "example", "MINDFUL_FLEET_STATE": str(Path(folder) / "fleet.json")}
+            process = subprocess.Popen([sys.executable, "-I", str(app / "hub" / "mindful_fleet_hub.py"), "--host", "127.0.0.1",
+                                        "--port", str(port), "--no-update-check"], cwd="/", env=env, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.PIPE, text=True)
+
+            def ask(path):
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                connection.request("GET", path)
+                answer = connection.getresponse()
+                return answer.status, json.loads(answer.read())
+            try:
+                for _ in range(100):
+                    try:
+                        status, body = ask("/api/fleet")
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+                self.assertEqual((status, body["history"]), (200, None))
+                for path in ("range", "markers", "compare", "export"):
+                    self.assertEqual(ask(f"/api/history/{path}"), (404, {"error": "History isn't available on this hub."}), path)
+            finally:
+                process.terminate()
+                errors = process.communicate(timeout=20)[1]
+            self.assertIn("the Plus pack (packs/plus) isn't on this hub", errors)
+            self.assertNotIn("Traceback", errors)
 
 
 class CleanEdgeTests(unittest.TestCase):

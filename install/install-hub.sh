@@ -15,7 +15,7 @@ install -m 644 "$SOURCE"/hub/*.py /opt/mindful-fleet/hub/
 chmod 755 /opt/mindful-fleet/hub/mindful_fleet_hub.py
 install -m 644 "$SOURCE"/hub/dashboard/* /opt/mindful-fleet/hub/dashboard/
 # Fleet Engine files: start. The engine and the flavor the hub reads its name, settings and port from (doc 22).
-for part in engine addons flavors; do
+for part in engine addons flavors packs; do
   while IFS= read -r -d '' dir; do
     install -d -m 755 "/opt/mindful-fleet/${dir#"$SOURCE"/}"
   done < <(find "$SOURCE/$part" -type d -not -name __pycache__ -print0)
@@ -24,6 +24,8 @@ for part in engine addons flavors; do
   done < <(find "$SOURCE/$part" -type f -not -path '*/__pycache__/*' -print0)
 done
 # Fleet Engine files: end
+# History and Export moved to packs/plus in 0.3.0; take away the copies older versions left beside the hub.
+rm -f /opt/mindful-fleet/hub/history_store.py /opt/mindful-fleet/hub/xlsx.py
 # The Pi tools (tidy, Wi-Fi watchdog) work on a hub-only computer too.
 install -d -m 755 /opt/mindful-fleet/tools
 install -m 755 "$SOURCE"/tools/mindful_fleet_tools.py /opt/mindful-fleet/tools/
