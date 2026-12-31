@@ -95,6 +95,9 @@ SAVE_EVERY_SECONDS = 300  # Every 5 minutes, to spare SD cards.
 UPDATE_CHECK_SECONDS = 6 * 3600
 RELEASE_VERSION_URL = release_version_url(FLAVOR["updates"])
 MAX_LAYOUT_BYTES = 16 * 1024
+MAX_COMPUTERS_BYTES = 16 * 1024
+MAX_COMPUTERS = 64
+COMPUTER_KINDS = ("windows", "mac")
 MAX_AUTH_BYTES = 1024
 MAX_HISTORY_BYTES = 4 * 1024
 MAX_IMPORT_BYTES = 2 * 1024 * 1024  # A saved 24 hours for a big fleet is a few hundred KB.
@@ -110,6 +113,7 @@ STATIC_FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/palettes.js": ("palettes.js", "text/javascript; charset=utf-8"),
     "/region.js": ("region.js", "text/javascript; charset=utf-8"),
+    "/computers.js": ("computers.js", "text/javascript; charset=utf-8"),
 }
 # Region and units (Settings): the same choices as hub/dashboard/region.js. The first one is the default.
 REGION_CHOICES = {
@@ -185,6 +189,7 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 _ID_RE = re.compile(r"^[a-f0-9]{8,64}$")
+_RUSTDESK_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{5,31}")
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 _IP_RE = re.compile(r"^[0-9a-fA-F:.]{2,45}$")
 
@@ -340,6 +345,7 @@ class Fleet:
         self._state_path = Path(state_path) if state_path else None
         self._clock = clock
         self._memory_layout = {}
+        self._memory_computers = []
         self.latest_version = None
         self._load()
 
@@ -483,6 +489,30 @@ class Fleet:
         settled["region"] = clean_region({})
         self.save_layout(settled)
 
+    def load_computers(self):
+        """The Windows and Mac computers the owner added by hand. Raises if the saved list can't be read."""
+        path = self._computers_path()
+        if not path:
+            return self._memory_computers
+        try:
+            saved = json.loads(path.read_text())
+        except FileNotFoundError:
+            return []
+        return clean_computers(saved)
+
+    def save_computers(self, computers):
+        path = self._computers_path()
+        if not path:
+            self._memory_computers = computers
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+            json.dump({"computers": computers}, f)
+        os.replace(f.name, path)
+
+    def _computers_path(self):
+        return self._state_path.with_name("computers.json") if self._state_path else None
+
     def _layout_path(self):
         return self._state_path.with_name("layout.json") if self._state_path else None
 
@@ -515,6 +545,25 @@ def clean_layout(raw):
     price = price if isinstance(price, (int, float)) and not isinstance(price, bool) and 0 <= price <= 10 else None
     return {"order": ids, "groups": groups, "members": members, "hidden": hidden, "price": price,
             "region": clean_region(raw.get("region"))}
+
+
+def clean_computers(raw):
+    """Windows and Mac computers added by hand: a name, a kind and a RustDesk ID. Never a password."""
+    computers = raw.get("computers") if isinstance(raw, dict) else None
+    if not isinstance(computers, list) or len(computers) > MAX_COMPUTERS:
+        raise BadReport(f"computers must be a list of up to {MAX_COMPUTERS}")
+    cleaned = []
+    for computer in computers:
+        if not isinstance(computer, dict) or computer.get("kind") not in COMPUTER_KINDS:
+            raise BadReport("each computer needs a kind: windows or mac")
+        name = _text(computer.get("name"), 40)
+        if not name or not name.strip():
+            raise BadReport("each computer needs a name")
+        rustdesk = computer.get("rustdesk", "")
+        if not isinstance(rustdesk, str) or (rustdesk and not _RUSTDESK_ID_RE.fullmatch(rustdesk)):
+            raise BadReport("that doesn't look like a RustDesk ID")
+        cleaned.append({"name": name.strip(), "kind": computer["kind"], "rustdesk": rustdesk})
+    return cleaned
 
 
 def clean_region(raw):
@@ -909,6 +958,12 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                     self._json(200, found)
             elif path == "/api/layout":
                 self._json(200, fleet.load_layout())
+            elif path == "/api/computers":
+                try:
+                    self._json(200, {"computers": fleet.load_computers()})
+                except (OSError, ValueError):
+                    self._json(500, {"error": "The saved list of computers can't be read. On the hub, check computers.json "
+                                              "in the MindfulFleet data folder."})
             elif path == "/healthz":
                 self._json(200, {"ok": True, "version": VERSION})
             elif path in STATIC_FILES:
@@ -919,6 +974,20 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
 
         do_HEAD = do_GET
 
+        def _computers_put(self):
+            body = self._read_json(MAX_COMPUTERS_BYTES)
+            if body is None:
+                return None
+            try:
+                computers = clean_computers(body)
+            except ValueError as error:
+                return self._json(400, {"error": str(error)})
+            try:
+                fleet.save_computers(computers)
+            except OSError:
+                return self._json(500, {"error": "couldn't save"})
+            return self._json(200, {"computers": computers})
+
         def do_PUT(self):
             if not self._host_ok():
                 return None
@@ -928,6 +997,11 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                     self.close_connection = True
                     return self._refuse_signed_out()
                 return self._history_put()
+            if self.path == "/api/computers":
+                if not self._signed_in():
+                    self.close_connection = True
+                    return self._refuse_signed_out()
+                return self._computers_put()
             if self.path != "/api/layout":
                 self.close_connection = True
                 return self._json(404, {"error": "not found"})

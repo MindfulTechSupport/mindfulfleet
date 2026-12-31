@@ -137,6 +137,15 @@
     </div>
     <section id="history-view" class="history-view" aria-label="History" hidden></section>
     <div id="fleet"></div>
+    <section id="computers" class="computers" aria-labelledby="computers-title">
+      <div class="group-head">
+        <h2 id="computers-title">Windows and Mac computers</h2>
+        <button id="computers-add" type="button" hidden>Add a computer</button>
+      </div>
+      <p class="help">Connect opens your own RustDesk app at that computer's screen. RustDesk is a separate, independent app: install it on both computers first.</p>
+      <p id="computers-message" class="auth-message" role="status" aria-live="polite"></p>
+      <div id="computers-list" class="fleet"></div>
+    </section>
   </main>
   <footer class="foot">
     <p id="version-bar" class="version-bar" role="status" hidden></p>
@@ -144,6 +153,7 @@
   </footer>
   <script src="/palettes.js"></script>
   <script src="/region.js"></script>
+  <script src="/computers.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

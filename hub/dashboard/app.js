@@ -1704,6 +1704,7 @@ function start() {
     void refresh();
     if (!refreshTimer) refreshTimer = setInterval(refresh, REFRESH_MS);
   };
+  void window.MindfulComputers.load();
   if (started) {
     keepRefreshing();
     return;
