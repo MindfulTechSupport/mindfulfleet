@@ -1422,11 +1422,12 @@ def checked_state_path(text):
     """The state file, only inside the flavor's state folder (or the system's temporary folder, for trying the hub out).
     Every other file the hub keeps sits beside it, so this keeps them all where they belong."""
     real = os.path.realpath(text)
-    bases = [os.path.realpath(FLAVOR["state_dir"]), os.path.realpath(tempfile.gettempdir())]
-    if not real.endswith(".json") or not any(real.startswith(base + os.sep) for base in bases):
-        raise SystemExit(f"The state file has to be a .json file inside {FLAVOR['state_dir']}. "
-                         f"Set {SETTINGS_PREFIX}STATE in the hub's settings, or run: sudo {COMMAND} update")
-    return real
+    home = os.path.realpath(FLAVOR["state_dir"]) + os.sep
+    scratch = os.path.realpath(tempfile.gettempdir()) + os.sep
+    if real.endswith(".json") and (real.startswith(home) or real.startswith(scratch)):
+        return real
+    raise SystemExit(f"The state file has to be a .json file inside {FLAVOR['state_dir']}. "
+                     f"Set {SETTINGS_PREFIX}STATE in the hub's settings, or run: sudo {COMMAND} update")
 
 
 def main(argv=None):
