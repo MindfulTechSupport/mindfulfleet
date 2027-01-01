@@ -15,7 +15,8 @@ const ROWS = [
   ["top", "Busiest program"], ["memory", "Memory"], ["swap", "Swap"], ["storage", "Storage"],
   ["diskio", "Storage speed"], ["network", "Network"], ["wifi", "Wi-Fi"], ["sensor", "Power sensors"],
   ["history", "24-hour chart"], ["averages", "Averages"],
-  ["uptime", "Running for"], ["system", "System"], ["kernel", "Kernel memory"], ["ups", "UPS"], ["connect", "Connect (SSH)"],
+  ["uptime", "Running for"], ["system", "System"], ["kernel", "Kernel memory"], ["ups", "UPS"],
+  ["drives", "Drives"], ["checks", "System checks"], ["battery", "Battery"], ["temps", "More temperatures"], ["connect", "Connect (SSH)"],
 ];
 const WINDOWS = [["5m", "5m", "5 minutes"], ["15m", "15m", "15 minutes"], ["30m", "30m", "30 minutes"], ["1h", "1h", "1 hour"], ["24h", "24h", "24 hours"]];
 const SHARED_KEYS = ["order", "groups", "members", "hidden", "price", "region"];
@@ -509,6 +510,7 @@ function readings(pi) {
       pi.ups.runtime_s != null && `about ${Math.round(pi.ups.runtime_s / 60)} min on battery`, pi.ups.load != null && `load ${Math.round(pi.ups.load)}%`].filter(Boolean);
     row("ups", "UPS", text({ level, text: state }, `${pi.ups.name}: ${parts.join(", ")}`));
   }
+  if (pi.checks) systemChecks(pi.checks, row, text);
   if (pi.ip) row("connect", "Connect", sshBox(pi.ip));
   const parts = [facts];
   if (pi.cpu_per_core.length && shown("cores")) parts.push(coreGrid(pi));
@@ -519,6 +521,42 @@ function readings(pi) {
   }
   return parts;
 
+}
+
+const DRIVE_KINDS = { usb: "USB drive", nvme: "NVMe drive", "sd card": "SD card", disk: "Drive" };
+
+/* Linux servers, laptops and drive health (the system-checks add-on): each drive, then one row of checks. */
+function systemChecks(checks, row, text) {
+  for (const disk of checks.disks) {
+    const level = disk.read_only ? "bad" : disk.errors ? "warn" : "";
+    const state = disk.read_only ? "Gone read-only" : disk.errors ? `${fmt.number(disk.errors)} read or write errors` : "No errors seen";
+    const parts = [disk.model, disk.size != null && bytes(disk.size), disk.bridge && `through ${disk.bridge}`, disk.driver && `driver ${disk.driver}`];
+    row("drives", `${DRIVE_KINDS[disk.kind] || "Drive"} ${disk.name}`, text({ level, text: state }, parts.filter(Boolean).join(", ")));
+  }
+  const notes = checks.raid.map((raid) => [raid.state === "ok" ? "" : raid.state === "rebuilding" ? "warn" : "bad",
+    `RAID ${raid.name}: ${raid.state}${raid.members ? ` (${raid.members} drives working)` : ""}`]);
+  if (checks.failed) notes.push(checks.failed.length ? ["warn", `Failed: ${checks.failed.join(", ")}`] : ["", "No failed services"]);
+  if (checks.updates && checks.updates.pending != null) {
+    const { pending, security } = checks.updates;
+    notes.push([security ? "warn" : "", pending ? `${pending} update${pending === 1 ? "" : "s"} waiting${security ? `, ${security} for security` : ""}` : "Up to date"]);
+  }
+  if (checks.reboot) notes.push(["warn", "Needs a restart to finish installing updates"]);
+  if (checks.iowait != null) notes.push([checks.iowait >= 30 ? "warn" : "", `Waiting on its drives ${fmt.number(checks.iowait, 1)}% of the time`]);
+  if (notes.length) {
+    const worst = notes.some(([level]) => level === "bad") ? "bad" : notes.some(([level]) => level === "warn") ? "warn" : "";
+    const dd = el("dd", worst);
+    for (const [level, words] of notes) dd.appendChild(el("div", level, words));
+    row("checks", "System checks", dd);
+  }
+  const battery = checks.battery;
+  if (battery && battery.percent != null) {
+    const low = battery.status === "discharging" && battery.percent <= 20;
+    const wear = battery.health != null ? `, holds ${Math.round(battery.health)}% of what it did new` : "";
+    row("battery", "Battery", meter(battery.percent, low ? (battery.percent <= 10 ? "bad" : "warn") : "", `${Math.round(battery.percent)}%`, `${battery.status}${wear}`));
+  }
+  if (checks.temps.length) {
+    row("temps", "More temperatures", el("dd", "", checks.temps.map((t) => `${t.label} ${Math.round(fmt.temp(t.c))}${fmt.tempUnit}`).join(" · ")));
+  }
 }
 
 function isOpen(id) {

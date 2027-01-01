@@ -1,0 +1,9 @@
+{
+  "name": "system-checks",
+  "kind": "reader",
+  "about": "Drives (USB bridge chip and driver, error count, gone read-only), RAID, failed services, pending updates, reboot needed, time stuck waiting on disks, laptop battery and extra temperatures. Read-only, with no extra programs or special rights; anything it can't see is left out.",
+  "settings": {},
+  "fields": {
+    "checks": {"type": "object"}
+  }
+}

@@ -54,3 +54,4 @@ list is a new major version, announced to every project that uses the engine.
 | huge_pages | count | whole number 0 to 1073741824 | core | Huge pages set aside |
 | thp | choice | always, madvise, never | core | Transparent huge pages setting |
 | ups | ups | see kinds | ups-nut | UPS status, battery charge, minutes left and load |
+| checks | checks | see kinds | system-checks | Drives (USB bridge and driver, errors, read-only), RAID, failed services, updates waiting, reboot needed, disk waits, laptop battery, more temperatures |

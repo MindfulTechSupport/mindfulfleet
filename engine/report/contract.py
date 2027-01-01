@@ -17,6 +17,7 @@ Kinds:
   choice    one of `choices`; anything else is dropped
   sensors   up to 8 power sensors: label, chip, volts, amps, watts
   ups       one UPS: name, status (capital letters), charge, runtime_s, load; a bad one is dropped
+  checks    system checks: disks, raid, failed, updates, reboot, iowait, battery, temps; a bad part is dropped
 """
 
 from collections import namedtuple
@@ -77,6 +78,9 @@ FIELDS = (
     Field("huge_pages", "count", high=1 << 30, meaning="Huge pages set aside"),
     Field("thp", "choice", choices=("always", "madvise", "never"), meaning="Transparent huge pages setting"),
     Field("ups", "ups", source="ups-nut", meaning="UPS status, battery charge, minutes left and load"),
+    Field("checks", "checks", source="system-checks",
+          meaning="Drives (USB bridge and driver, errors, read-only), RAID, failed services, updates waiting, reboot needed, "
+                  "disk waits, laptop battery, more temperatures"),
 )
 
 

@@ -23,7 +23,7 @@ from pathlib import Path
 # The Fleet Engine and its add-ons sit next to this program's folder: /opt/mindful-fleet on a Pi,
 # or the repository when run from source (doc 22). XMRig and UPS readings come from add-ons.
 APP_ROOT = Path(__file__).resolve().parent.parent
-READER_ADDONS = ("xmrig", "ups-nut")
+READER_ADDONS = ("xmrig", "ups-nut", "system-checks")
 
 
 def load_reader_addons(root=APP_ROOT, names=READER_ADDONS):
@@ -333,6 +333,11 @@ def read_ups(run=subprocess.run, name=None):
     return _ADDONS["ups-nut"].read_ups(run, name) if "ups-nut" in _ADDONS else None
 
 
+def read_checks(run=subprocess.run):
+    """Drives, RAID, failed services, updates, reboot needed, battery and more temperatures (the system-checks add-on)."""
+    return _ADDONS["system-checks"].read_checks("/", run) if "system-checks" in _ADDONS else None
+
+
 def read_cpu_times(root="/"):
     """Return {core_index: (busy_ticks, total_ticks)} from /proc/stat."""
     text = _read(root, "/proc/stat") or ""
@@ -406,8 +411,13 @@ def read_uptime(root="/"):
 
 
 def read_model(root="/"):
+    """The board's own name, or on a PC, server or laptop the maker and model it gives its firmware."""
     raw = _read(root, "/proc/device-tree/model")
-    return raw.replace("\x00", "").strip() if raw else None
+    if raw:
+        return raw.replace("\x00", "").strip() or None
+    words = [(_read(root, f"/sys/class/dmi/id/{part}") or "").strip() for part in ("sys_vendor", "product_name")]
+    unhelpful = {"", "To Be Filled By O.E.M.", "System manufacturer", "System Product Name", "Default string"}
+    return " ".join(w for w in words if w not in unhelpful)[:80] or None
 
 
 def read_board_ram_mb(root="/"):
@@ -489,6 +499,7 @@ def collect(hub_url, cpu_before, cpu_after, root="/", disk_path="/", run=subproc
         "os_name": read_os_name(root),
         "kernel": os.uname().release[:40] if root == "/" else None,
         **read_kernel_memory(root),
+        "checks": read_checks(run) if root == "/" else None,
     }
 
 

@@ -10,7 +10,7 @@
   "port": 8742,
   "hub": "on",
   "updates": {"source": "github", "repo": "MindfulTechSupport/mindfulfleet", "branch": "release"},
-  "addons": ["xmrig", "ups-nut"],
+  "addons": ["xmrig", "ups-nut", "system-checks"],
   "addon_settings": {
     "xmrig": {"url": "MINDFUL_FLEET_XMRIG", "token": "MINDFUL_FLEET_XMRIG_TOKEN"},
     "ups-nut": {"name": "MINDFUL_FLEET_UPS"}

@@ -95,7 +95,7 @@ class ReportContractTests(unittest.TestCase):
         self.assertIsNone(cleaned(ups={"status": "on battery!"})["ups"])
 
     def test_every_field_has_a_known_kind_and_a_meaning(self):
-        kinds = {"id", "hostname", "address", "short", "text", "number", "numbers", "count", "choice", "sensors", "ups"}
+        kinds = {"id", "hostname", "address", "short", "text", "number", "numbers", "count", "choice", "sensors", "ups", "checks"}
         names = [f.name for f in contract.FIELDS]
         self.assertEqual(len(names), len(set(names)))
         for f in contract.FIELDS:
@@ -173,9 +173,9 @@ class AddonTests(unittest.TestCase):
     """Add-ons add readings without editing the engine; a broken one is switched off, never fatal."""
 
     def test_first_addons_load_and_match_the_contract(self):
-        loaded, problems = engine_addons.load_addons(ROOT / "addons", ["xmrig", "ups-nut"])
+        loaded, problems = engine_addons.load_addons(ROOT / "addons", ["xmrig", "ups-nut", "system-checks"])
         self.assertEqual(problems, [])
-        self.assertEqual([a.name for a in loaded], ["xmrig", "ups-nut"])
+        self.assertEqual([a.name for a in loaded], ["xmrig", "ups-nut", "system-checks"])
         for addon in loaded:
             with self.subTest(addon=addon.name):
                 self.assertEqual(sorted(addon.fields), sorted(contract.field_names(addon.name)))
@@ -284,7 +284,7 @@ class ReporterUsesAddonsTests(unittest.TestCase):
     """The reporter gets XMRig and UPS from addons/, and an installed copy finds them."""
 
     def test_reporter_readers_come_from_the_addons(self):
-        self.assertEqual(sorted(reporter._ADDONS), ["ups-nut", "xmrig"])
+        self.assertEqual(sorted(reporter._ADDONS), ["system-checks", "ups-nut", "xmrig"])
         self.assertEqual(Path(reporter._ADDONS["xmrig"].__file__), ROOT / "addons" / "xmrig" / "reader.py")
 
     def test_missing_engine_or_addon_turns_those_readings_off_not_the_reporter(self):
@@ -316,7 +316,7 @@ class ReporterUsesAddonsTests(unittest.TestCase):
             check = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('r', sys.argv[1]); "
                      "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(sorted(m._ADDONS))")
             done = subprocess.run([sys.executable, "-I", "-c", check, str(installed)], cwd="/", capture_output=True, text=True)
-            self.assertEqual(done.stdout.strip(), "['ups-nut', 'xmrig']", done.stderr)
+            self.assertEqual(done.stdout.strip(), "['system-checks', 'ups-nut', 'xmrig']", done.stderr)
             self.assertEqual(done.stderr, "")
 
 

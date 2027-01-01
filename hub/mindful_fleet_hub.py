@@ -265,6 +265,53 @@ def _ups(value):
             "charge": reading("charge", 100), "runtime_s": reading("runtime_s", 10**7), "load": reading("load", 1000)}
 
 
+def _soft(value, low, high):
+    """A number in range, or None: one odd reading inside the system checks drops only itself."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
+        return None
+    return value
+
+
+_NAME_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9@_.:-]{0,120}")
+_BATTERY_STATES = ("charging", "discharging", "full", "not charging", "unknown")
+
+
+def _checks(value):
+    """System checks from the system-checks add-on. Each part is checked on its own, and a bad part is dropped."""
+    if not isinstance(value, dict):
+        return None
+    listed = lambda key, most: value.get(key)[:most] if isinstance(value.get(key), list) else []  # noqa: E731
+    disks = []
+    for disk in listed("disks", 8):
+        if isinstance(disk, dict) and isinstance(disk.get("name"), str) and _NAME_PART.fullmatch(disk["name"][:20]):
+            disks.append({"name": disk["name"][:20],
+                          "kind": disk.get("kind") if disk.get("kind") in ("usb", "nvme", "sd card", "disk") else "disk",
+                          "model": _text(disk.get("model"), 40), "size": _soft(disk.get("size"), 0, 1 << 60),
+                          "read_only": disk.get("read_only") is True, "errors": _whole_count(disk.get("errors"), 1 << 40),
+                          "bridge": _text(disk.get("bridge"), 60), "driver": _text(disk.get("driver"), 20)})
+    raid = [{"name": r["name"], "state": r["state"], "members": _text(r.get("members"), 12)}
+            for r in listed("raid", 4) if isinstance(r, dict) and isinstance(r.get("name"), str)
+            and re.fullmatch(r"md\d{1,4}", r["name"]) and r.get("state") in ("ok", "degraded", "rebuilding", "inactive")]
+    failed = value.get("failed")
+    updates = value.get("updates")
+    battery = value.get("battery")
+    temps = [{"label": _text(t.get("label"), 40) or "sensor", "c": _soft(t.get("c"), -40, 150)}
+             for t in listed("temps", 8) if isinstance(t, dict) and _soft(t.get("c"), -40, 150) is not None]
+    return {
+        "disks": disks,
+        "raid": raid,
+        "failed": [n for n in failed[:10] if isinstance(n, str) and _NAME_PART.fullmatch(n)] if isinstance(failed, list) else None,
+        "updates": {"pending": _whole_count(updates.get("pending"), 100000), "security": _whole_count(updates.get("security"), 100000)}
+        if isinstance(updates, dict) else None,
+        "reboot": value.get("reboot") is True,
+        "iowait": _soft(value.get("iowait"), 0, 100),
+        "battery": {"percent": _soft(battery.get("percent"), 0, 100),
+                    "status": battery.get("status") if battery.get("status") in _BATTERY_STATES else "unknown",
+                    "health": _soft(battery.get("health"), 0, 200)} if isinstance(battery, dict) else None,
+        "temps": temps,
+    }
+
+
 def _sensors(values):
     """Extra power sensors, such as one on a fan's supply line."""
     if values is None:
@@ -351,6 +398,7 @@ def clean_report(raw):
         "huge_pages": _whole_count(raw.get("huge_pages"), 1 << 30),
         "thp": raw.get("thp") if raw.get("thp") in ("always", "madvise", "never") else None,
         "ups": _ups(raw.get("ups")),
+        "checks": _checks(raw.get("checks")),
     }
 
 
