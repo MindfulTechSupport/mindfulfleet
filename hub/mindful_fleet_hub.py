@@ -878,7 +878,8 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                         schedules.forget_device(body.get("id"))
                 elif path in ("/api/remote/schedule", "/api/remote/unschedule"):
                     return self._schedule(path, body, address)
-                elif body.get("action") in remote_actions.actions.PLUS_ONLY and not (plan and plan.current()["plus"]):
+                elif body.get("action") in remote_actions.actions.PLUS_ONLY and not (plan and plan.current()["plus"]) \
+                        and (body.get("args") or {}).get("at") != "off":  # Turning it off always works.
                     return self._json(403, {"error": "That's part of MindfulFleet Plus. Until Plus can be bought, the owner can "
                                                      f"turn it on at the hub with: sudo {COMMAND} plan owner"})
                 else:
@@ -1417,6 +1418,17 @@ def set_password_here(passwords, parser, ask=getpass.getpass):
     return 1
 
 
+def checked_state_path(text):
+    """The state file, only inside the flavor's state folder (or the system's temporary folder, for trying the hub out).
+    Every other file the hub keeps sits beside it, so this keeps them all where they belong."""
+    real = os.path.realpath(text)
+    bases = [os.path.realpath(FLAVOR["state_dir"]), os.path.realpath(tempfile.gettempdir())]
+    if not real.endswith(".json") or not any(real.startswith(base + os.sep) for base in bases):
+        raise SystemExit(f"The state file has to be a .json file inside {FLAVOR['state_dir']}. "
+                         f"Set {SETTINGS_PREFIX}STATE in the hub's settings, or run: sudo {COMMAND} update")
+    return real
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=f"Run the {PRODUCT} hub and dashboard.")
     parser.add_argument("--host", default=setting("HOST", "0.0.0.0"))  # noqa: S104 - the Pis on the network report to it
@@ -1431,6 +1443,8 @@ def main(argv=None):
                         help=f"choose the dashboard password (use: sudo {COMMAND} password)")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
+    if args.state:
+        args.state = checked_state_path(args.state)
     token = setting("TOKEN")
     passwords = auth.Auth(Path(args.state).with_name("password.json")) if args.state and not args.demo else None
 

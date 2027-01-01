@@ -247,7 +247,10 @@ class Remote:
             if not isinstance(result, dict):
                 continue
             for entry in self._log:
-                if entry.get("id") == result.get("id") and entry.get("device") == device and entry["state"] in ("sent", "unknown"):
+                late_no = entry["state"] == "done" and result.get("ok") is False and entry["action"] in actions.ONE_AT_A_TIME
+                if entry.get("id") == result.get("id") and entry.get("device") == device and (entry["state"] in ("sent", "unknown")
+                                                                                             or late_no):
+                    # late_no: the Pi said "about to" and then couldn't reach the hub in time, so it didn't; the log says so.
                     settled = entry["state"] == "sent"  # An unknown first Pi already let its group go.
                     entry.update(state="done" if result.get("ok") is True else "failed", finished=self._clock(),
                                  text=clean_text(entry["action"], result.get("text")))

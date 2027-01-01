@@ -206,8 +206,9 @@ def write_settings(changes, path=ENV_FILE):
     kept = [line for line in lines if line.partition("=")[0] not in changes]
     kept += [f"{key}={value}" for key, value in changes.items() if value]
     for value in changes.values():
-        if value and ("\n" in value or "\r" in value):
-            raise SetupError("That can't go on one line.")
+        # systemd reads a trailing backslash as "carry on with the next line", and quotes and spaces change a value too.
+        if value and (any(ch in value for ch in "\\\"' ") or not value.isprintable()):
+            raise SetupError("That has a character a setting can't hold (a space, a quote or a backslash).")
     info = path.stat() if path.exists() else None
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as f:
         f.write("\n".join(kept) + "\n")

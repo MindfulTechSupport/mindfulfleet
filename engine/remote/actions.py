@@ -32,14 +32,17 @@ ACTIONS = {action.name: action for action in (
            "Sets the processor's top speed, live: nothing is saved, and it's back to full speed after a restart",
            "It runs at that top speed until you set it back or it restarts."),
     Action("thermal-guard", "Thermal guard", {"at": ("75 °C (167 °F)", "78 °C (172 °F)", "80 °C (176 °F)", "off")}, True,
-           "Plus: slows the processor a step at a time when it gets this hot, and speeds it back up once it has cooled", ""),
+           "Plus: slows the processor a step at a time when it gets this hot, and speeds it back up once it has cooled",
+           "While it's on, the processor runs slower whenever it's this hot."),
 )}
 
 # Paid parts (the flavor's plus plan): the hub refuses them on the free plan.
 PLUS_ONLY = frozenset({"thermal-guard"})
 
-# These go to one device at a time, never to every device at once.
-ONE_AT_A_TIME = frozenset({"reboot", "shut-down"})
+# These go to one device at a time, never to every device at once. They all answer first and act afterwards, so
+# their "done" means "about to happen": it can't be what lets the next device go. (Update all does the fleet-wide update,
+# one device first, waiting until it's back on the new version.)
+ONE_AT_A_TIME = frozenset({"reboot", "shut-down", "restart-wifi", "update-now"})
 # How much of a result the hub keeps, and which results keep their line breaks.
 RESULT_LIMITS = {"show-log": 3000}
 RESULT_LIMIT = 500

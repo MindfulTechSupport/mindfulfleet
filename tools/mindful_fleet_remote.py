@@ -7,6 +7,7 @@ Standard library only.
     mindful_fleet_remote.py join     make this Pi's secret and ask the hub to let it take part
     mindful_fleet_remote.py run      the service
 """
+import http.client
 import json
 import os
 import re
@@ -204,16 +205,19 @@ def nmcli(*args):
 
 def restart_wifi(_args, sleep=time.sleep):
     if wifi_device() is None:
-        return False, "This computer has no Wi-Fi."
+        return False, "This computer has no Wi-Fi.", None
     if shutil.which("nmcli") is None:
-        return False, "This computer doesn't use NetworkManager, so MindfulFleet can't restart its Wi-Fi."
+        return False, "This computer doesn't use NetworkManager, so MindfulFleet can't restart its Wi-Fi.", None
 
     def off_and_on():
         try:
             nmcli("radio", "wifi", "off")
             sleep(WIFI_OFF_SECONDS)
         finally:
-            nmcli("radio", "wifi", "on")  # Always, whatever happened above.
+            for _ in range(3):  # Always back on, whatever happened above; tried again if it didn't take.
+                if nmcli("radio", "wifi", "on")[0]:
+                    break
+                time.sleep(2)
     return True, "Restarting Wi-Fi now. Its card should come back within a minute.", off_and_on
 
 
@@ -393,8 +397,12 @@ def do(item):
     except Exception as error:  # noqa: BLE001 - one failed action never stops the helper
         ok, text, after = False, f"It didn't work ({type(error).__name__}).", []
     limit = actions.RESULT_LIMITS.get(action.name, actions.RESULT_LIMIT)
-    return {"id": ident, "ok": ok, "text": text[-limit:] if action.name in actions.MULTILINE else text[:limit]}, \
-        after[0] if ok and after else None
+    result = {"id": ident, "ok": ok, "text": text[-limit:] if action.name in actions.MULTILINE else text[:limit]}
+    while len(json.dumps(result, separators=(",", ":")).encode()) > RESULTS_BYTES:
+        # Characters aren't bytes: accented text and emoji grow in a message. Keep trimming until it fits.
+        cut = max(1, len(result["text"]) // 4)
+        result["text"] = result["text"][cut:] if action.name in actions.MULTILINE else result["text"][:-cut]
+    return result, after[0] if ok and after else None
 
 
 def fitting(results):
@@ -454,7 +462,7 @@ def run(hub, device, secret, sleep=time.sleep, rounds=None, clock=time.monotonic
                     break  # Nothing else starts once it's going down.
             if results:
                 continue  # Say how it went straight away; anything that didn't fit goes next.
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, http.client.HTTPException) as error:  # A garbled answer never stops the helper.
             waiting = isinstance(error, urllib.error.HTTPError) and error.code == 403
             words = ("Waiting to be allowed: open the dashboard, unlock Remote and allow this Pi." if waiting
                      else f"Ignored the hub's answer: {error}." if isinstance(error, signing.Refused)

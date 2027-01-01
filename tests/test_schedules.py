@@ -2,6 +2,7 @@
 late, never twice, never without Plus."""
 import json
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,8 +30,9 @@ class ScheduleTests(HubCase):
         self.make()
 
     def make(self):
+        self.synced = [True]
         self.schedules = schedules.Schedules(self.folder / "schedules.json", self.remote, self.fleet.names,
-                                             plus=lambda: self.plus[0], clock=lambda: self.now[0])
+                                             plus=lambda: self.plus[0], clock=lambda: self.now[0], clock_set=lambda: self.synced[0])
 
     def test_only_safe_buttons_and_sensible_times(self):
         for bad, words in ((weekly_reboot(action="shut-down"), "can't be scheduled"),
@@ -108,6 +110,30 @@ class ScheduleTests(HubCase):
         self.assertEqual(self.schedules.tick(), [])
         with self.assertRaises(schedules.ScheduleError):
             self.schedules.add(weekly_reboot(), "192.0.2.1")
+
+    def test_two_restarts_never_land_together_and_the_browser_cant_set_the_history(self):
+        self.schedules.add(weekly_reboot(), "192.0.2.1")
+        with self.assertRaisesRegex(schedules.ScheduleError, "15 minutes apart"):
+            self.schedules.add(weekly_reboot(devices=[OTHER], time="03:40"), "192.0.2.1")
+        self.schedules.add(weekly_reboot(devices=[OTHER], time="03:45"), "192.0.2.1")
+        self.schedules.add(weekly_reboot(devices=[OTHER], days=[1]), "192.0.2.1")  # Another day is fine.
+        made = self.schedules.add(weekly_reboot(action="restart-miner", last="2027-01-04 03:30", note="x" * 9000), "192.0.2.1")
+        self.assertEqual((made["last"], made["note"]), ("", ""))
+        self.now[0] = MONDAY_0330_DENVER
+        self.assertIn(made["id"], self.schedules.tick())
+
+    def test_nothing_runs_until_the_clock_is_set(self):
+        self.schedules.add(weekly_reboot(), "192.0.2.1")
+        self.synced[0] = False
+        self.now[0] = MONDAY_0330_DENVER
+        self.assertEqual(self.schedules.tick(), [])
+        with tempfile.TemporaryDirectory() as folder:
+            flag = Path(folder) / "timesync" / "synchronized"
+            self.assertTrue(schedules.clock_is_set(flag))  # No timesyncd: nothing to wait for.
+            flag.parent.mkdir()
+            self.assertFalse(schedules.clock_is_set(flag))
+            flag.write_text("")
+            self.assertTrue(schedules.clock_is_set(flag))
 
     def test_removing(self):
         made = self.schedules.add(weekly_reboot(), "192.0.2.1")

@@ -1269,5 +1269,16 @@ class StateTests(unittest.TestCase):
             self.assertEqual(hub.Fleet(path).snapshot()["pis"], [])
 
 
+class StatePathTests(unittest.TestCase):
+    def test_the_state_file_stays_in_its_folder(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(hub.checked_state_path(f"{folder}/fleet.json"), os.path.realpath(f"{folder}/fleet.json"))
+        self.assertEqual(hub.checked_state_path("/var/lib/mindful-fleet/fleet.json"), os.path.realpath("/var/lib/mindful-fleet/fleet.json"))
+        for bad in ("/etc/mindful-fleet/hub.env", "/etc/passwd.json", "/var/lib/mindful-fleet/../../etc/x.json", "fleet.txt"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                hub.checked_state_path(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

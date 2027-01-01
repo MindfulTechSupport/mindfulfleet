@@ -21,9 +21,22 @@ from engine.remote import actions
 CAN_SCHEDULE = ("reboot", "restart-miner", "pause-mining", "resume-mining", "restart-reporter", "restart-wifi", "cpu-speed",
                 "update-now")
 MAX_SCHEDULES = 50
+SPACING_MINUTES = 15  # Between two schedules that each take a Pi down (reboot, Wi-Fi, update).
+SYNCED = Path("/run/systemd/timesync/synchronized")  # systemd-timesyncd makes this once the clock is right.
 DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 _ZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}")
+
+
+def _minutes(at):
+    hours, minutes = at.split(":")
+    return int(hours) * 60 + int(minutes)
+
+
+def clock_is_set(synced=SYNCED):
+    """False only while systemd-timesyncd is in use and hasn't set the clock yet: a board with no clock battery starts with
+    an old time, and a schedule must never run at a wrong hour because of it."""
+    return synced.exists() or not synced.parent.is_dir()
 
 
 class ScheduleError(Exception):
@@ -40,7 +53,8 @@ def _zone(name):
 
 
 class Schedules:
-    def __init__(self, path, remote, names, plus=lambda: True, clock=time.time):
+    def __init__(self, path, remote, names, plus=lambda: True, clock=time.time, clock_set=clock_is_set):
+        self._clock_set = clock_set
         self._path = Path(path) if path else None
         self._remote, self._names, self._plus, self._clock = remote, names, plus, clock
         self._lock = threading.RLock()
@@ -99,8 +113,9 @@ class Schedules:
         return {"id": ident if isinstance(ident, str) and re.fullmatch(r"[0-9a-f]{16}", ident) else secrets.token_hex(8),
                 "action": action.name, "args": args, "devices": devices, "days": sorted(set(days)), "time": at,
                 "zone": item["zone"], "who": who if isinstance(who, str) else "", "made": made if isinstance(made, (int, float)) else 0,
-                "last": item.get("last") if isinstance(item.get("last"), str) else "",
-                "note": item.get("note") if isinstance(item.get("note"), str) else ""}
+                # Only the hub's own saved copy carries these; a browser's values are never kept.
+                "last": item.get("last")[:16] if existing and isinstance(item.get("last"), str) else "",
+                "note": item.get("note")[:300] if existing and isinstance(item.get("note"), str) else ""}
 
     def add(self, item, who):
         with self._lock:
@@ -109,6 +124,12 @@ class Schedules:
             if len(self._list) >= MAX_SCHEDULES:
                 raise ScheduleError(f"That's {MAX_SCHEDULES} schedules already. Remove one first.")
             entry = self._checked(item, None, who, self._clock())
+            if entry["action"] in actions.ONE_AT_A_TIME:
+                for other in self._list:
+                    if other["action"] in actions.ONE_AT_A_TIME and set(other["days"]) & set(entry["days"]) \
+                            and abs(_minutes(other["time"]) - _minutes(entry["time"])) < SPACING_MINUTES:
+                        raise ScheduleError(f"Another schedule already restarts or updates a Pi at {other['time']}. Pick a time at "
+                                            f"least {SPACING_MINUTES} minutes apart, so they never all go down at once.")
             self._list.append(entry)
             self._save()
             return copy.deepcopy(entry)
@@ -137,7 +158,7 @@ class Schedules:
     def tick(self):
         """Press whatever is due this minute. Called about every 20 seconds."""
         with self._lock:
-            if self.broken:
+            if self.broken or not self._clock_set():
                 return []
             now, pressed, changed = self._clock(), [], False
             for entry in self._list:

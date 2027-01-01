@@ -171,6 +171,9 @@ class SetupTests(unittest.TestCase):
                 self.assertNotEqual(self.run_it(*argv, answers=answers), 0)
         self.assertEqual(self.env.read_text(), before)
         self.assertEqual(self.run_it("phone", "https://ntfy.sh/line\nMINDFUL_FLEET_TOKEN=x"), 1)
+        for spill in ("https://ntfy.sh/topic\\", 'https://ntfy.sh/to"pic', "https://ntfy.sh/to pic"):
+            with self.subTest(spill=spill):  # A trailing backslash would swallow the next setting, such as the mail password.
+                self.assertEqual(self.run_it("phone", spill), 1)
         self.assertEqual(self.env.read_text(), before)
 
     def test_test_needs_something_set_up(self):

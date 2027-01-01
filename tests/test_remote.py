@@ -52,7 +52,8 @@ class SigningTests(unittest.TestCase):
 
     def test_pairing_code_is_steady_and_six_digits(self):
         self.assertRegex(signing.pairing_code(self.secret), r"^\d{3} \d{3}$")
-        self.assertEqual(signing.pairing_code(self.secret), signing.pairing_code(self.secret))
+        first = signing.pairing_code(self.secret)
+        self.assertEqual(signing.pairing_code(self.secret), first)
 
     def test_only_named_actions(self):
         self.assertEqual(actions.checked("find-me")[1], {})
@@ -381,7 +382,7 @@ class OnePiFirstTests(HubCase):
             with self.subTest(ending=ending):
                 if ending == "forgotten":
                     self.secrets[PI] = self.pair(PI)
-                first, rest = self.remote.request([PI, OTHER], "restart-wifi", {}, {}, "192.0.2.1")
+                first, rest = self.remote.request([PI, OTHER], "cpu-speed", {"to": "2.0 GHz"}, {}, "192.0.2.1")
                 if ending == "failed":
                     self.handed(PI)
                     self.result(PI, first, False)
@@ -403,13 +404,27 @@ class OnePiFirstTests(HubCase):
         self.remote.request([PI, OTHER], "find-me", {}, {}, "192.0.2.1")
         self.assertEqual((self.handed(PI), self.handed(OTHER)), (["find-me"], ["find-me"]))
 
-    def test_reboot_and_shut_down_go_to_one_pi_at_a_time(self):
+    def test_anything_that_acts_after_answering_goes_to_one_pi_at_a_time(self):
+        """Its "done" only means "about to", so it can never be what lets the next Pi go (the review's first finding)."""
         self.sign_in()
-        for name in ("reboot", "shut-down"):
+        for name in ("reboot", "shut-down", "restart-wifi", "update-now"):
             with self.subTest(name=name):
                 self.assertEqual(self.call("/api/remote/do", {"ids": [PI, OTHER], "action": name})[0], 400)
         self.assertEqual(self.states(), [])
-        self.assertEqual([a["name"] for a in self.call("/api/remote")[1]["actions"] if not a["all"]], ["reboot", "shut-down"])
+        self.assertEqual({a["name"] for a in self.call("/api/remote")[1]["actions"] if not a["all"]},
+                         {"reboot", "shut-down", "restart-wifi", "update-now"})
+
+    def test_a_late_wasnt_done_corrects_the_log(self):
+        entry = self.remote.request([PI], "reboot", {}, {}, "192.0.2.1")[0]
+        self.handed(PI)
+        self.result(PI, entry, True)
+        self.result(PI, entry, False)  # The Pi couldn't reach the hub in time, so it didn't restart after all.
+        self.assertEqual(self.states(), ["failed"])
+        other = self.remote.request([PI], "find-me", {}, {}, "192.0.2.1")[0]
+        self.handed(PI)
+        self.result(PI, other, True)
+        self.result(PI, other, False)  # Anything else stays as first reported.
+        self.assertEqual(self.states()[0], "done")
 
     def test_a_restarted_hub_never_sends_held_work(self):
         self.remote.request([PI, OTHER], "restart-miner", {}, {}, "192.0.2.1")
@@ -496,7 +511,7 @@ class HelperTests(unittest.TestCase):
         net = Path(tempfile.mkdtemp())
         (net / "eth0").mkdir()
         with mock.patch.object(helper, "NET", net):
-            self.assertEqual(helper.restart_wifi({}), (False, "This computer has no Wi-Fi."))
+            self.assertEqual(helper.restart_wifi({}), (False, "This computer has no Wi-Fi.", None))
         (net / "wlan0" / "wireless").mkdir(parents=True)
         calls = []
         with mock.patch.object(helper, "NET", net), mock.patch.object(helper, "nmcli", lambda *a: calls.append(a) or (True, "")), \
@@ -559,6 +574,31 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(events.count(("reboot",)), 1)
         self.assertLess(events.index(("told", "r", True)), events.index(("reboot",)))
         self.assertIn(("told", "f", False), events)  # Said it wasn't done, rather than leaving the hub waiting.
+
+    def test_a_result_always_fits_in_one_message_whatever_the_characters(self):
+        for text in ("é" * 3000, "⛏" * 3000, "\U0001F525" * 3000):
+            with mock.patch.dict(helper.DOES, {"show-log": lambda args, t=text: (True, t)}):
+                result = helper.do({"id": "1", "action": "show-log", "args": {"of": "miner"}})[0]
+            self.assertLessEqual(len(json.dumps(result, separators=(",", ":")).encode()), helper.RESULTS_BYTES)
+            self.assertTrue(result["text"])
+
+    def test_a_garbled_answer_never_stops_the_helper(self):
+        import http.client
+        tries = []
+
+        def garbled(*_):
+            tries.append(1)
+            raise http.client.BadStatusLine("x")
+        with mock.patch.object(helper, "ask", garbled), mock.patch("builtins.print"):
+            helper.run("http://192.0.2.1", PI, signing.new_secret(), sleep=lambda s: None, rounds=3)
+        self.assertEqual(len(tries), 3)
+
+    def test_remote_off_puts_full_speed_back_and_forgets_the_guard(self):
+        command = (ROOT / "install" / "mindful-fleet").read_text()
+        off = command[command.index("      off)\n        need_root\n        systemctl disable --now \"$UNIT\""):]
+        off = off[:off.index(";;")]
+        self.assertIn('cat "$POLICY/cpuinfo_max_freq" > "$POLICY/scaling_max_freq"', off)
+        self.assertIn("rm -f /var/lib/mindful-fleet-remote/thermal-guard /var/lib/mindful-fleet-remote/cpu-speed", off)
 
     def test_redirects_are_not_followed(self):
         self.assertIsNone(helper.NoRedirects().redirect_request(None, None, 302, "", {}, "http://192.0.2.9/"))
@@ -667,6 +707,8 @@ class PlusOnlyTests(HubCase):
         self.assertEqual(status, 403)
         self.assertIn("MindfulFleet Plus", answer["error"])
         self.assertEqual(self.call("/api/remote/do", {"ids": [PI], "action": "cpu-speed", "args": {"to": "2.0 GHz"}})[0], 200)
+        off = {"ids": [PI], "action": "thermal-guard", "args": {"at": "off"}}
+        self.assertEqual(self.call("/api/remote/do", off)[0], 200)  # Turning it off always works, Plus or not.
 
 
 class MinerTests(unittest.TestCase):
