@@ -13,6 +13,7 @@
 #   mindful-fleet wifi-watchdog on|off|status   reconnect Wi-Fi by itself when this Pi loses the router
 #   mindful-fleet plan owner|free|status       turn the paid features (History) on for the owner's own hub
 #   mindful-fleet remote on|off|status         let the dashboard's buttons work on this Pi (off unless you turn it on)
+#   mindful-fleet alerts phone|email|level|test|status|off   email and phone-push alerts from the hub (Plus)
 #   mindful-fleet pool-test [pool:port]        check the mining pool answers from this Pi (changes nothing)
 set -euo pipefail
 
@@ -178,6 +179,14 @@ EOF
       *) echo "Usage: mindful-fleet wifi-watchdog on | off | status" >&2; exit 1 ;;
     esac
     ;;
+  alerts)
+    # Email and phone alerts (Plus). The hub reads them when it starts, so a change restarts it.
+    need_root
+    ALERTS=/opt/mindful-fleet/hub/alerts.py
+    [[ -f "$ALERTS" ]] || { echo "Alerts are set on the hub. Run this on the hub, or update it first: sudo mindful-fleet update" >&2; exit 1; }
+    python3 "$ALERTS" "${@:2}" || exit $?
+    case "${2:-}" in phone|email|level|off) systemctl try-restart mindful-fleet-hub.service ;; esac
+    ;;
   remote)
     UNIT=mindful-fleet-remote
     KEY=/etc/mindful-fleet/remote.key
@@ -249,7 +258,7 @@ EOF
     curl -fsSL --proto "=https" --tlsv1.2 "https://raw.githubusercontent.com/$REPO/$CHANNEL/install.sh" | MINDFUL_FLEET_CHANNEL="$CHANNEL" bash -s -- update
     ;;
   *)
-    echo "Usage: mindful-fleet status | update | hold | skip | resume | every hourly|6h|daily|weekly | xmrig | password [off] | tidy [undo] | wifi-watchdog on|off|status | plan owner|free|status | remote on|off|status" >&2
+    echo "Usage: mindful-fleet status | update | hold | skip | resume | every hourly|6h|daily|weekly | xmrig | password [off] | tidy [undo] | wifi-watchdog on|off|status | plan owner|free|status | remote on|off|status | alerts phone|email|level|test|status|off" >&2
     exit 1
     ;;
 esac

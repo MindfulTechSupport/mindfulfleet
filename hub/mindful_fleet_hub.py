@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import alerts  # noqa: E402
 import auth  # noqa: E402
 import discover  # noqa: E402
 import health  # noqa: E402
@@ -1516,6 +1517,23 @@ def main(argv=None):
                 print(f"Couldn't save History: {error!r}", file=sys.stderr, flush=True)
     if history is not None:
         threading.Thread(target=keep_history, daemon=True).start()
+
+    alerting = None
+    if args.state and not args.demo:
+        senders, problems = alerts.senders_from(os.environ)
+        for problem in problems:
+            print(problem, file=sys.stderr, flush=True)
+        if senders:
+            alerting = alerts.Alerts(senders, plus=lambda: plan.current()["plus"], level=setting("ALERT_LEVEL", "bad"))
+
+    def keep_alerting():
+        while not stop.wait(30):
+            try:
+                alerting.check(fleet.snapshot())
+            except Exception as error:  # noqa: BLE001 - alerts must keep watching after any one bad check
+                print(f"Couldn't check for alerts: {error!r}", file=sys.stderr, flush=True)
+    if alerting is not None:
+        threading.Thread(target=keep_alerting, daemon=True).start()
 
     def keep_schedules():
         while not stop.wait(20):
