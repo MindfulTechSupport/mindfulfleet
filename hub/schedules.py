@@ -18,7 +18,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from engine.remote import actions
 
-CAN_SCHEDULE = ("reboot", "restart-miner", "pause-mining", "resume-mining", "restart-reporter", "restart-wifi", "cpu-speed")
+CAN_SCHEDULE = ("reboot", "restart-miner", "pause-mining", "resume-mining", "restart-reporter", "restart-wifi", "cpu-speed",
+                "update-now")
 MAX_SCHEDULES = 50
 DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")

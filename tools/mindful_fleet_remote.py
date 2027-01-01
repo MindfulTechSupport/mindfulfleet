@@ -367,9 +367,16 @@ def shut_down(_args):
     return True, "Shutting down now. Wait 30 seconds before you unplug it.", lambda: systemctl("poweroff")
 
 
+def update_now(_args):
+    # The same unit Update all starts: it installs only the official release and leaves a computer on hold alone. The
+    # update restarts this helper, so it answers first.
+    return True, "Updating now. Its card shows the new version within a few minutes, unless its updates are on hold.", \
+        lambda: systemctl("start", "--no-block", "mindful-fleet-update-now.service")
+
+
 DOES = {"find-me": find_me, "pause-mining": pause_mining, "resume-mining": resume_mining, "restart-miner": restart_miner,
         "restart-reporter": restart_reporter, "reboot": reboot, "shut-down": shut_down, "restart-wifi": restart_wifi,
-        "show-log": show_log, "cpu-speed": cpu_speed, "thermal-guard": thermal_guard}
+        "show-log": show_log, "cpu-speed": cpu_speed, "thermal-guard": thermal_guard, "update-now": update_now}
 
 
 def do(item):

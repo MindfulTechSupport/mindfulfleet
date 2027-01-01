@@ -480,6 +480,13 @@ class HelperTests(unittest.TestCase):
             self.assertEqual(calls.count((verb,)), 1)
             self.assertTrue(heard[0]["ok"])
 
+    def test_update_now_answers_first_then_starts_the_official_updater_once(self):
+        calls, heard = self.going("update-now")
+        self.assertEqual(calls[:3], [("told", 0), ("told", 1), ("start", "--no-block", "mindful-fleet-update-now.service")])
+        self.assertTrue(heard[0]["ok"])
+        updater = (ROOT / "install" / "install-updater.sh").read_text()
+        self.assertIn("ExecStart=/usr/local/bin/mindful-fleet update --asked", updater)  # Official release only; hold is kept.
+
     def test_a_late_reboot_never_happens_and_says_so(self):
         calls, heard = self.going("reboot", minutes_late=3)
         self.assertNotIn(("reboot",), calls)
