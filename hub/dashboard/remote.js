@@ -98,6 +98,91 @@
     });
   }
 
+  // Scheduled actions (#52, Plus): the list, and a small form to add one.
+  function scheduleParts() {
+    const info = shown.scheduled;
+    if (!info) return [];
+    const parts = [make("h3", "remote-heading", "Scheduled")];
+    if (info.problem) parts.push(make("p", "auth-message", info.problem));
+    if (!info.plus) {
+      parts.push(make("p", "help", "Scheduled actions, such as a weekly reboot or pausing mining while power costs the most, are part of MindfulFleet Plus."));
+      return parts;
+    }
+    const labelOf = (name, args) => {
+      const action = shown.actions.find((a) => a.name === name);
+      const [key] = Object.keys(args || {});
+      return action ? (key ? `${action.label}: ${args[key]}` : action.label) : name;
+    };
+    const list = make("ul", "find-pis-list");
+    for (const item of info.schedules) {
+      const days = item.days.length === 7 ? "every day" : item.days.map((d) => info.days[d].slice(0, 3)).join(", ");
+      const remove = press("Remove", `Remove the schedule ${labelOf(item.action, item.args)}`, () => {
+        if (!remove.dataset.sure) {
+          remove.dataset.sure = "yes";
+          remove.textContent = "Press again to remove";
+          return;
+        }
+        void send("/api/remote/unschedule", { id: item.id }, "Schedule removed.");
+      });
+      list.appendChild(line(make("strong", "", `${labelOf(item.action, item.args)}: ${item.devices.map(nameOf).join(", ")}`),
+        make("div", "soft", [`${days} at ${item.time} (${item.zone})`, item.note].filter(Boolean).join(" · ")), remove));
+    }
+    if (info.schedules.length) parts.push(list);
+    if (!shown.on.length) return parts;
+    const form = make("form", "schedule-form");
+    const what = make("select");
+    what.setAttribute("aria-label", "Button to press");
+    for (const name of info.can) {
+      const action = shown.actions.find((a) => a.name === name);
+      if (!action) continue;
+      const [key] = Object.keys(action.args);
+      for (const value of key ? action.args[key] : [null]) {
+        const option = make("option", "", labelOf(name, key ? { [key]: value } : {}));
+        option.value = JSON.stringify([name, key ? { [key]: value } : {}]);
+        what.appendChild(option);
+      }
+    }
+    const pis = make("fieldset", "schedule-pis");
+    pis.appendChild(make("legend", "", "On"));
+    for (const id of shown.on) {
+      const box = make("input");
+      box.type = "checkbox";
+      box.value = id;
+      const label = make("label", "", ` ${nameOf(id)}`);
+      label.prepend(box);
+      pis.appendChild(label);
+    }
+    const days = make("fieldset", "schedule-days");
+    days.appendChild(make("legend", "", "Days"));
+    info.days.forEach((day, number) => {
+      const box = make("input");
+      box.type = "checkbox";
+      box.value = String(number);
+      const label = make("label", "", ` ${day.slice(0, 3)}`);
+      label.prepend(box);
+      days.appendChild(label);
+    });
+    const time = make("input");
+    time.type = "time";
+    time.required = true;
+    time.value = "03:30";
+    time.setAttribute("aria-label", "Time");
+    const add = make("button", "small", "Add schedule");
+    add.type = "submit";
+    form.append(what, pis, days, make("span", "", "at "), time, " ", add,
+      make("p", "help", `Times are in ${window.MindfulZone ? window.MindfulZone() : "the hub's time zone"}. A change on several Pis goes to one Pi first.`));
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const [action, args] = JSON.parse(what.value);
+      const devices = [...pis.querySelectorAll("input:checked")].map((box) => box.value);
+      const chosen = [...days.querySelectorAll("input:checked")].map((box) => Number(box.value));
+      const zone = window.MindfulZone ? window.MindfulZone() : "UTC";
+      void send("/api/remote/schedule", { action, args, devices, days: chosen, time: time.value, zone }, "Schedule added.");
+    });
+    parts.push(form);
+    return parts;
+  }
+
   function draw() {
     const open = secondsLeft() > 0;
     const lists = byId("remote-lists");
@@ -140,6 +225,7 @@
       help.appendChild(make("code", "", "sudo mindful-fleet remote on"));
       parts.push(help);
     }
+    parts.push(...scheduleParts());
     if (shown.log.length) {
       const list = make("ul", "find-pis-list");
       for (const entry of shown.log.slice(0, 10)) {
@@ -158,7 +244,7 @@
       parts.push(make("h3", "remote-heading", "What was done"), list);
     }
     // Keep a half-pressed "Turn off" and the keyboard's place while nothing has changed.
-    const wanted = JSON.stringify([shown.problem, shown.waiting, shown.on, shown.log, open]);
+    const wanted = JSON.stringify([shown.problem, shown.waiting, shown.on, shown.log, shown.scheduled, open]);
     if (lists.dataset.drawn !== wanted) {
       lists.dataset.drawn = wanted;
       lists.replaceChildren(...parts);

@@ -567,6 +567,101 @@ class HelperTests(unittest.TestCase):
             self.assertIn(line, unit)
 
 
+class SpeedTests(unittest.TestCase):
+    """CPU speed and the thermal guard, on a made-up board that runs from 1.5 to 2.4 GHz with four cores."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        here = Path(folder.name)
+        self.cpufreq, self.heat, self.said, self.now = here / "cpufreq", here / "temp", [], [0.0]
+        for policy in ("policy0", "policy4"):
+            for name, value in (("cpuinfo_min_freq", 1500000), ("cpuinfo_max_freq", 2400000), ("scaling_max_freq", 2400000)):
+                (self.cpufreq / policy).mkdir(parents=True, exist_ok=True)
+                (self.cpufreq / policy / name).write_text(f"{value}\n")
+        (here / "boot_id").write_text("first-start\n")
+        self.boot = here / "boot_id"
+        for name, value in (("CPUFREQ", self.cpufreq), ("THERMAL", self.heat), ("CHOSEN_SPEED", here / "cpu-speed"),
+                            ("GUARD_FILE", here / "thermal-guard"), ("BOOT_ID", self.boot)):
+            patch = mock.patch.object(helper, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.guard = helper.ThermalGuard(clock=lambda: self.now[0], say=lambda words, **_: self.said.append(words))
+
+    def tops(self):
+        return {(self.cpufreq / p / "scaling_max_freq").read_text().strip() for p in ("policy0", "policy4")}
+
+    def hot(self, celsius, seconds=helper.GUARD_SECONDS):
+        self.heat.write_text(f"{int(celsius * 1000)}\n")
+        self.now[0] += seconds
+        self.guard.tick()
+
+    def test_cpu_speed_is_live_on_every_core_and_stays_in_range(self):
+        self.assertEqual(helper.cpu_speed({"to": "2.0 GHz"}),
+                         (True, "Top speed is now 2.0 GHz (it was 2.4 GHz). It goes back to full speed after a restart."))
+        self.assertEqual(self.tops(), {"2000000"})
+        self.assertEqual(helper.chosen_top(), 2000000)
+        self.boot.write_text("after-a-restart\n")
+        self.assertEqual(helper.chosen_top(), 2400000)  # A choice made before a restart no longer counts.
+        for core in ("policy0", "policy4"):
+            (self.cpufreq / core / "cpuinfo_max_freq").write_text("1800000\n")
+        self.assertFalse(helper.cpu_speed({"to": "2.2 GHz"})[0])
+        self.assertTrue(helper.cpu_speed({"to": "full speed"})[0])
+        self.assertEqual(self.tops(), {"1800000"})
+        with mock.patch.object(helper, "CPUFREQ", self.cpufreq / "none"):
+            self.assertFalse(helper.cpu_speed({"to": "2.0 GHz"})[0])
+
+    def test_the_guard_slows_a_step_at_a_time_and_speeds_back_up_once_cool(self):
+        self.hot(90)
+        self.assertEqual(self.tops(), {"2400000"})  # Off until it's turned on.
+        self.assertTrue(helper.thermal_guard({"at": "78 °C (172 °F)"})[0])
+        self.hot(79)
+        self.assertEqual(self.tops(), {"2200000"})
+        self.hot(79, seconds=5)
+        self.assertEqual(self.tops(), {"2200000"})  # It looks every 30 seconds, not every round.
+        for _ in range(6):
+            self.hot(85)
+        self.assertEqual(self.tops(), {"1500000"})  # Never below the board's lowest speed.
+        self.hot(72)
+        self.assertEqual(self.tops(), {"1500000"})  # Not cool enough yet: it waits for 8 degrees under.
+        self.hot(69, seconds=helper.GUARD_COOL_SECONDS)
+        self.assertEqual(self.tops(), {"1700000"})
+        self.hot(69)
+        self.assertEqual(self.tops(), {"1700000"})  # Then one step each 5 minutes.
+        self.assertIn("Thermal guard: 79 °C is at or over 78 °C, so top speed 2.4 GHz -> 2.2 GHz.", self.said)
+
+    def test_the_guard_never_goes_past_the_owners_speed_and_off_puts_it_back(self):
+        helper.cpu_speed({"to": "2.0 GHz"})
+        helper.thermal_guard({"at": "75 °C (167 °F)"})
+        self.hot(80)
+        self.assertEqual(self.tops(), {"1800000"})
+        for _ in range(3):
+            self.hot(50, seconds=helper.GUARD_COOL_SECONDS)
+        self.assertEqual(self.tops(), {"2000000"})
+        self.hot(80)
+        self.assertEqual(helper.thermal_guard({"at": "off"}), (True, "Thermal guard is off. Top speed is back to 2.0 GHz."))
+        self.assertEqual(self.tops(), {"2000000"})
+        self.hot(95)
+        self.assertEqual(self.tops(), {"2000000"})
+
+    def test_a_tampered_guard_file_is_ignored(self):
+        for text in ("20", "200", "hot", ""):
+            helper.GUARD_FILE.write_text(text)
+            self.hot(99)
+            self.assertEqual(self.tops(), {"2400000"}, text)
+
+
+class PlusOnlyTests(HubCase):
+    def test_thermal_guard_needs_plus(self):
+        self.pair()
+        self.sign_in()
+        body = {"ids": [PI], "action": "thermal-guard", "args": {"at": "78 °C (172 °F)"}}
+        status, answer = self.call("/api/remote/do", body)
+        self.assertEqual(status, 403)
+        self.assertIn("MindfulFleet Plus", answer["error"])
+        self.assertEqual(self.call("/api/remote/do", {"ids": [PI], "action": "cpu-speed", "args": {"to": "2.0 GHz"}})[0], 200)
+
+
 class MinerTests(unittest.TestCase):
     """Pausing finds the miner's own service and can never stop anything else."""
 

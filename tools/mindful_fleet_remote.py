@@ -42,6 +42,16 @@ LOG_UNITS = {"reporter": "mindful-fleet-reporter.service", "remote": "mindful-fl
 WALLET = re.compile(r"(?<![0-9A-Za-z])[48][1-9A-HJ-NP-Za-km-z]{93,105}(?![0-9A-Za-z])")
 KEYLIKE = re.compile(r"[A-Za-z0-9_-]{32,}")  # The fleet token and remote secrets look like this; paths don't.
 RESULTS_BYTES = 12 * 1024  # What one question may carry, leaving room inside a message.
+CPUFREQ = Path("/sys/devices/system/cpu/cpufreq")
+THERMAL = Path("/sys/class/thermal/thermal_zone0/temp")
+STATE = Path("/var/lib/mindful-fleet-remote")  # The helper's own folder (systemd StateDirectory).
+CHOSEN_SPEED = STATE / "cpu-speed"  # The top speed the owner picked, in kHz, and the start it's for; missing is full speed.
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+GUARD_FILE = STATE / "thermal-guard"  # The thermal guard's temperature, in °C; missing means it's off.
+GUARD_SECONDS = 30  # How often the guard looks.
+GUARD_STEP_KHZ = 200_000
+GUARD_COOL_BY = 8  # It speeds up again only once this many degrees under its temperature,
+GUARD_COOL_SECONDS = 300  # and no sooner than this after its last step.
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -227,6 +237,126 @@ def show_log(args):
     return True, text[-actions.RESULT_LIMITS["show-log"]:]
 
 
+# ---------- CPU speed and the thermal guard ----------
+
+def _khz(path):
+    try:
+        return int(path.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def speed_range():
+    """(lowest, highest) top speed in kHz that every core allows, or None where speed can't be set."""
+    policies = sorted(CPUFREQ.glob("policy*"))
+    lows, highs = [_khz(p / "cpuinfo_min_freq") for p in policies], [_khz(p / "cpuinfo_max_freq") for p in policies]
+    if not policies or None in lows or None in highs:
+        return None
+    return max(lows), min(highs)
+
+
+def current_top():
+    tops = [_khz(p / "scaling_max_freq") for p in sorted(CPUFREQ.glob("policy*"))]
+    return min(tops) if tops and None not in tops else None
+
+
+def set_top(khz):
+    for policy in sorted(CPUFREQ.glob("policy*")):
+        (policy / "scaling_max_freq").write_text(str(khz), encoding="ascii")
+
+
+def boot_id():
+    try:
+        return BOOT_ID.read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
+
+
+def chosen_top():
+    """The owner's chosen top speed (or the full speed), kept inside what the board allows. A speed chosen before the
+    last restart no longer counts, because a restart always brings back full speed."""
+    allowed = speed_range()
+    if allowed is None:
+        return None
+    try:
+        khz, since = CHOSEN_SPEED.read_text(encoding="ascii").split()
+        chosen = int(khz) if since == boot_id() else None
+    except (OSError, ValueError):
+        chosen = None
+    return allowed[1] if chosen is None else max(allowed[0], min(allowed[1], chosen))
+
+
+def ghz(khz):
+    return f"{khz / 1_000_000:.1f} GHz"
+
+
+def cpu_speed(args):
+    allowed, before = speed_range(), current_top()
+    if allowed is None or before is None:
+        return False, "This computer doesn't let MindfulFleet set its speed."
+    low, high = allowed
+    want = high if args["to"] == "full speed" else int(float(args["to"].split()[0]) * 1_000_000)
+    if not low <= want <= high:
+        return False, f"This computer runs between {ghz(low)} and {ghz(high)}, so {args['to']} isn't possible here."
+    if want == high:
+        CHOSEN_SPEED.unlink(missing_ok=True)
+    else:
+        CHOSEN_SPEED.write_text(f"{want} {boot_id()}\n", encoding="ascii")
+    set_top(want)
+    return True, f"Top speed is now {ghz(want)} (it was {ghz(before)}). It goes back to full speed after a restart."
+
+
+def guard_limit():
+    try:
+        limit = int(GUARD_FILE.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+    return limit if 50 <= limit <= 95 else None
+
+
+def thermal_guard(args):
+    if speed_range() is None:
+        return False, "This computer doesn't let MindfulFleet set its speed, so the thermal guard can't work here."
+    if args["at"] == "off":
+        GUARD_FILE.unlink(missing_ok=True)
+        top = chosen_top()
+        set_top(top)
+        return True, f"Thermal guard is off. Top speed is back to {ghz(top)}."
+    limit = int(args["at"].split()[0])
+    GUARD_FILE.write_text(str(limit), encoding="ascii")
+    return True, f"Thermal guard is on: at {args['at']} or hotter it slows down a step at a time, and speeds back up once cool."
+
+
+class ThermalGuard:
+    """Runs inside the helper, so it keeps working with the hub or the internet down. Every step goes in the log."""
+
+    def __init__(self, clock=time.monotonic, say=print):
+        self._clock, self._say = clock, say
+        self._looked, self._stepped = None, None
+
+    def tick(self):
+        now = self._clock()
+        if self._looked is not None and now - self._looked < GUARD_SECONDS:
+            return
+        self._looked = now
+        limit, top, chosen = guard_limit(), current_top(), chosen_top()
+        heat = _khz(THERMAL)
+        if limit is None or top is None or chosen is None or heat is None:
+            return
+        celsius, low = heat / 1000, speed_range()[0]
+        if celsius >= limit and top > low:
+            lower = max(low, top - GUARD_STEP_KHZ)
+            set_top(lower)
+            self._stepped = now
+            self._say(f"Thermal guard: {celsius:.0f} °C is at or over {limit} °C, so top speed {ghz(top)} -> {ghz(lower)}.", flush=True)
+        elif celsius <= limit - GUARD_COOL_BY and top < chosen and \
+                (self._stepped is None or now - self._stepped >= GUARD_COOL_SECONDS):
+            higher = min(chosen, top + GUARD_STEP_KHZ)
+            set_top(higher)
+            self._stepped = now
+            self._say(f"Thermal guard: cooled to {celsius:.0f} °C, so top speed {ghz(top)} -> {ghz(higher)}.", flush=True)
+
+
 # These answer first and act once the hub has the answer, or the dashboard would never hear about it.
 
 def reboot(_args):
@@ -239,7 +369,7 @@ def shut_down(_args):
 
 DOES = {"find-me": find_me, "pause-mining": pause_mining, "resume-mining": resume_mining, "restart-miner": restart_miner,
         "restart-reporter": restart_reporter, "reboot": reboot, "shut-down": shut_down, "restart-wifi": restart_wifi,
-        "show-log": show_log}
+        "show-log": show_log, "cpu-speed": cpu_speed, "thermal-guard": thermal_guard}
 
 
 def do(item):
@@ -284,7 +414,7 @@ def ask(hub, device, secret, results):
 BUSY = "Not done: this Pi was about to restart something. Try again in a minute."
 
 
-def run(hub, device, secret, sleep=time.sleep, rounds=None, clock=time.monotonic):
+def run(hub, device, secret, sleep=time.sleep, rounds=None, clock=time.monotonic, guard=None):
     results, gap, said = [], POLL_SECONDS, None
     after, after_result, asked_at = None, None, 0
 
@@ -325,6 +455,11 @@ def run(hub, device, secret, sleep=time.sleep, rounds=None, clock=time.monotonic
             if words != said:
                 print(words, file=sys.stderr, flush=True)
             said, gap = words, POLL_SECONDS if waiting else min(MAX_POLL_GAP, gap * 2)
+        if guard:
+            try:
+                guard.tick()
+            except OSError as error:
+                print(f"Thermal guard couldn't change the speed: {error}.", file=sys.stderr, flush=True)
         sleep(gap)
 
 
@@ -369,7 +504,7 @@ def main(argv=None):
     if secret is None:
         print("This Pi's remote secret is missing or damaged, so remote stays off. Run: sudo mindful-fleet remote on", file=sys.stderr)
         return 1
-    run(hub, device, secret)
+    run(hub, device, secret, guard=ThermalGuard())
     return 0
 
 

@@ -47,6 +47,9 @@ const layout = loadLayout();
 // Region and units (region.js): readings arrive as °C, bytes and world time; only what this screen shows changes.
 let fmt = window.MF_REGION.make(layout.region, navigator.language);
 window.MindfulClock = (seconds) => fmt.date(seconds, true); // For the Remote log (remote.js).
+// The time zone schedules run in (remote.js): the one picked under Region and units, or this device's own.
+window.MindfulZone = () => (layout.region && layout.region.timezone && layout.region.timezone !== "auto"
+  ? layout.region.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone);
 let regionNote = "";
 let arranging = false;
 let dragging = null;

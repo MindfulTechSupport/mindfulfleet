@@ -86,8 +86,9 @@ def release_version_url(updates):
 FLAVOR = load_hub_flavor()
 try:
     import remote as remote_actions  # Needs the engine folder, which load_hub_flavor has just looked for.
+    import schedules as scheduling
 except ImportError:
-    remote_actions = None  # An install without the engine yet: everything else works, and Remote says to update.
+    remote_actions = scheduling = None  # An install without the engine yet: everything else works, and Remote says to update.
 PRODUCT = FLAVOR["product"]
 COMMAND = FLAVOR["command"]
 SETTINGS_PREFIX = FLAVOR["settings_prefix"]
@@ -689,7 +690,7 @@ def _local_text(seconds):
 
 
 def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discovery=None, history=None, plan=None,
-                 allowed_hosts=(), remote=None, updating=None):
+                 allowed_hosts=(), remote=None, updating=None, schedules=None):
     """passwords is an auth.Auth. Without one, or before a password is set, the dashboard is open, as before 0.3.0.
     discovery is a discover.Discovery for the Find my Pis button. history is a history_store.HistoryStore and
     plan a plan.Plan: History needs Plus, and exporting it needs Pro. remote is a remote.Remote for remote actions,
@@ -841,7 +842,8 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
 
         def _remote_get(self):
             if self._remote_ready():
-                self._json(200, {**remote.status(), "unlocked": passwords.unlocked_seconds(self._session())})
+                self._json(200, {**remote.status(), "unlocked": passwords.unlocked_seconds(self._session()),
+                                 "scheduled": schedules.status() if schedules else None})
 
         def _remote_post(self, path):
             """The dashboard's side. Everything except unlock and lock needs this browser to be unlocked."""
@@ -871,6 +873,13 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                     remote.allow(body.get("id"), body.get("code"))
                 elif path == "/api/remote/forget":
                     remote.forget(body.get("id"))
+                    if schedules:
+                        schedules.forget_device(body.get("id"))
+                elif path in ("/api/remote/schedule", "/api/remote/unschedule"):
+                    return self._schedule(path, body, address)
+                elif body.get("action") in remote_actions.actions.PLUS_ONLY and not (plan and plan.current()["plus"]):
+                    return self._json(403, {"error": "That's part of MindfulFleet Plus. Until Plus can be bought, the owner can "
+                                                     f"turn it on at the hub with: sudo {COMMAND} plan owner"})
                 else:
                     return self._json(200, {"queued": remote.request(body.get("ids"), body.get("action"), body.get("args"),
                                                                      fleet.names(), address)})
@@ -881,6 +890,24 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             except OSError:
                 return self._json(500, {"error": "couldn't save that"})
             return self._json(200, {"ok": True})
+
+        def _schedule(self, path, body, address):
+            """Scheduled actions (#52): Plus, and made or removed only while Remote is unlocked."""
+            if schedules is None:
+                return self._json(404, {"error": f"Scheduled actions aren't on this hub yet. On the hub, run: sudo {COMMAND} update"})
+            if path == "/api/remote/unschedule":
+                try:
+                    schedules.remove(body.get("id"))
+                except scheduling.ScheduleError as error:
+                    return self._json(409, {"error": str(error)})
+                return self._json(200, {"ok": True})
+            if not (plan and plan.current()["plus"]):
+                return self._json(403, {"error": "Scheduled actions are part of MindfulFleet Plus. Until Plus can be bought, the "
+                                                 f"owner can turn it on at the hub with: sudo {COMMAND} plan owner"})
+            try:
+                return self._json(200, {"schedule": schedules.add(body, f"{address}")})
+            except scheduling.ScheduleError as error:
+                return self._json(400, {"error": str(error)})
 
         def _raw_body(self, limit):
             """A Pi's message as raw bytes, or None after sending the refusal."""
@@ -1231,7 +1258,8 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 return self._remote_join()
             if self.path == "/api/remote/ask":
                 return self._remote_ask()
-            if self.path in ("/api/remote/unlock", "/api/remote/lock", "/api/remote/allow", "/api/remote/forget", "/api/remote/do"):
+            if self.path in ("/api/remote/unlock", "/api/remote/lock", "/api/remote/allow", "/api/remote/forget", "/api/remote/do",
+                             "/api/remote/schedule", "/api/remote/unschedule"):
                 return self._remote_post(self.path)
             if discovery is not None and self.path == "/api/discover":
                 return self._discover()
@@ -1448,8 +1476,14 @@ def main(argv=None):
         updating = updates.UpdateAll(Path(args.state).with_name("update-all.json"), VERSION, updates.own_id(),
                                      f"/run/{HUB_SERVICE}/update")
     allowed = allowed_hosts_setting(setting("ALLOWED_HOSTS")) + own_names()
+    scheduled = None
+    if remote is not None and args.state and not args.demo:
+        scheduled = scheduling.Schedules(Path(args.state).with_name("schedules.json"), remote, fleet.names,
+                                         plus=lambda: plan.current()["plus"])
+        if scheduled.broken:
+            print(scheduled.broken, file=sys.stderr, flush=True)
     handler = make_handler(fleet, token, passwords=passwords, discovery=discover.Discovery(finder), allowed_hosts=allowed,
-                           history=history, plan=plan, remote=remote, updating=updating)
+                           history=history, plan=plan, remote=remote, updating=updating, schedules=scheduled)
     server = ThreadingHTTPServer((args.host, args.port), handler)
     server.daemon_threads = True
 
@@ -1482,6 +1516,15 @@ def main(argv=None):
                 print(f"Couldn't save History: {error!r}", file=sys.stderr, flush=True)
     if history is not None:
         threading.Thread(target=keep_history, daemon=True).start()
+
+    def keep_schedules():
+        while not stop.wait(20):
+            try:
+                scheduled.tick()
+            except Exception as error:  # noqa: BLE001 - the schedules must keep going after any one bad minute
+                print(f"Couldn't run the schedules: {error!r}", file=sys.stderr, flush=True)
+    if scheduled is not None:
+        threading.Thread(target=keep_schedules, daemon=True).start()
 
     print(f"{PRODUCT} {VERSION} dashboard: http://{args.host}:{args.port}/", flush=True)
     if passwords and not passwords.has_password():

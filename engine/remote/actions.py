@@ -25,7 +25,15 @@ ACTIONS = {action.name: action for action in (
            "Its card goes quiet for up to a minute while Wi-Fi connects again."),
     Action("show-log", "Show log", {"of": ("reporter", "miner", "remote")}, False,
            "Shows the newest lines of a service's log, with anything that looks like a key or wallet hidden", ""),
+    Action("cpu-speed", "CPU speed", {"to": ("full speed", "2.2 GHz", "2.0 GHz", "1.8 GHz", "1.6 GHz", "1.5 GHz")}, True,
+           "Sets the processor's top speed, live: nothing is saved, and it's back to full speed after a restart",
+           "It runs at that top speed until you set it back or it restarts."),
+    Action("thermal-guard", "Thermal guard", {"at": ("75 °C (167 °F)", "78 °C (172 °F)", "80 °C (176 °F)", "off")}, True,
+           "Plus: slows the processor a step at a time when it gets this hot, and speeds it back up once it has cooled", ""),
 )}
+
+# Paid parts (the flavor's plus plan): the hub refuses them on the free plan.
+PLUS_ONLY = frozenset({"thermal-guard"})
 
 # These go to one device at a time, never to every device at once.
 ONE_AT_A_TIME = frozenset({"reboot", "shut-down"})
