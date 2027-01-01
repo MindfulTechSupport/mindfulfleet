@@ -21,7 +21,18 @@ ACTIONS = {action.name: action for action in (
     Action("reboot", "Reboot", {}, True, "Restarts the whole device cleanly", "Everything on it stops for a minute or two."),
     Action("shut-down", "Shut down", {}, True, "Shuts the device down cleanly",
            "It can't be turned back on from here: someone has to unplug it and plug it back in."),
+    Action("restart-wifi", "Restart Wi-Fi", {}, True, "Turns Wi-Fi off and straight back on, so it connects afresh",
+           "Its card goes quiet for up to a minute while Wi-Fi connects again."),
+    Action("show-log", "Show log", {"of": ("reporter", "miner", "remote")}, False,
+           "Shows the newest lines of a service's log, with anything that looks like a key or wallet hidden", ""),
 )}
+
+# These go to one device at a time, never to every device at once.
+ONE_AT_A_TIME = frozenset({"reboot", "shut-down"})
+# How much of a result the hub keeps, and which results keep their line breaks.
+RESULT_LIMITS = {"show-log": 3000}
+RESULT_LIMIT = 500
+MULTILINE = frozenset({"show-log"})
 
 
 def checked(name, args=None):

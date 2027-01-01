@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.3.0 Home, first step: the Fleet Engine)
+## Unreleased (0.3.0: home and away in one update)
 
 - Nothing changes on screen, and readings stay the same. This is the first part of the engine reshape (doc 22, Step 1).
 - The report contract v1 (engine/report/CONTRACT.md): every field a device may send, its kind and limits. Tests hold the hub to it.
@@ -17,6 +17,8 @@
 - Remote, the safety layer and its first button (Find me). Off unless you run `sudo mindful-fleet remote on` at a Pi and then allow it on the dashboard by matching a code. Every request and answer is signed with that Pi's own secret. The buttons unlock with the dashboard password for 15 minutes at a time. Pis ask the hub; nothing connects in to a Pi. Named actions only, never typed commands. What was done is kept 90 days on the hub.
 - Remote buttons: Pause mining, Resume mining, Restart miner, Restart reporter, Reboot and Shut down. Anything that stops something asks first. A reboot or shutdown happens within a minute of being asked for, or not at all.
 - Update all, in the bar at the bottom: one Pi goes first and has to stay well for a minute, then the rest, then the hub. If the first one doesn't come back, nothing else is touched. It only installs the official release, and leaves computers on hold alone. It reaches computers already on 0.3.0 or newer.
+- Remote buttons: Restart Wi-Fi turns Wi-Fi off and straight back on so it connects afresh, and always turns it back on, even if something goes wrong in between. Show log shows the newest lines of the reporter's, the miner's or the remote helper's log, with anything that looks like a key, token or wallet address hidden.
+- All Pis, a row in Remote: press a button on every Pi that has remote on. Anything that changes something goes to one Pi first; the others get it only once that Pi says it worked, and are left alone if it didn't. Reboot and Shut down go to one Pi at a time.
 
 ## 0.2.17 (2026-11-21)
 

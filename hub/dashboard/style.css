@@ -361,3 +361,10 @@ code { font-family: ui-monospace, monospace; }
 #remote-unlock[hidden], #remote-open[hidden] { display: none; }
 .remote-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .remote-line .soft { flex-basis: 100%; }
+
+.remote-log pre {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 0.8rem;
+}

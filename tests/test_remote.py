@@ -60,6 +60,7 @@ class SigningTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 actions.checked(name, args)
         self.assertEqual(set(helper.DOES), set(actions.ACTIONS))
+        self.assertTrue(actions.ONE_AT_A_TIME <= set(actions.ACTIONS))
 
 
 class UnlockTests(unittest.TestCase):
@@ -346,6 +347,92 @@ class LateAndBrokenTests(HubCase):
         self.assertEqual(len(json.loads((self.folder / "remote-log.json").read_text())), 1)
 
 
+class OnePiFirstTests(HubCase):
+    """An action for every Pi that changes something goes to one Pi first; the rest follow only once it has worked."""
+
+    def setUp(self):
+        super().setUp()
+        self.secrets = {PI: self.pair(PI), OTHER: self.pair(OTHER)}
+
+    def result(self, device, entry, ok):
+        self.remote.answer(device, *self.question(device, [{"id": entry["id"], "ok": ok, "text": "x"}]))
+
+    def question(self, device, results):
+        nonce = signing.new_nonce()
+        body, signature = signing.pack(self.secrets[device], signing.QUESTION, device, nonce, {"results": results})
+        return nonce, body, signature
+
+    def handed(self, device):
+        nonce, body, signature = self.question(device, [])
+        answer, _ = self.remote.answer(device, nonce, body, signature)
+        return [item["action"] for item in json.loads(answer)["actions"]]
+
+    def test_the_rest_wait_for_the_first_then_follow(self):
+        first, rest = self.remote.request([PI, OTHER], "restart-miner", {}, {}, "192.0.2.1")
+        self.assertEqual((first["state"], rest["state"]), ("waiting", "held"))
+        self.assertEqual(self.handed(OTHER), [])
+        self.assertEqual(self.handed(PI), ["restart-miner"])
+        self.assertEqual(self.handed(OTHER), [])  # Still waiting: the first hasn't said how it went.
+        self.result(PI, first, True)
+        self.assertEqual(self.handed(OTHER), ["restart-miner"])
+
+    def test_if_the_first_doesnt_manage_it_the_rest_are_left_alone(self):
+        for ending in ("failed", "missed", "unknown", "forgotten"):
+            with self.subTest(ending=ending):
+                if ending == "forgotten":
+                    self.secrets[PI] = self.pair(PI)
+                first, rest = self.remote.request([PI, OTHER], "restart-wifi", {}, {}, "192.0.2.1")
+                if ending == "failed":
+                    self.handed(PI)
+                    self.result(PI, first, False)
+                elif ending == "missed":
+                    self.now[0] += remote.PICKUP_SECONDS + 1
+                elif ending == "unknown":
+                    self.handed(PI)
+                    self.now[0] += remote.RESULT_SECONDS + 1
+                else:
+                    self.remote.forget(PI)
+                entry = next(e for e in self.remote.status()["log"] if e["id"] == rest["id"])
+                self.assertEqual((entry["state"], entry["text"]), ("dropped", remote.FIRST_FAILED))
+                self.assertEqual(self.handed(OTHER), [])
+                if ending == "unknown":
+                    self.result(PI, first, True)  # A late "it worked" doesn't start the others after all.
+                    self.assertEqual(self.handed(OTHER), [])
+
+    def test_a_look_only_action_goes_to_every_pi_at_once(self):
+        self.remote.request([PI, OTHER], "find-me", {}, {}, "192.0.2.1")
+        self.assertEqual((self.handed(PI), self.handed(OTHER)), (["find-me"], ["find-me"]))
+
+    def test_reboot_and_shut_down_go_to_one_pi_at_a_time(self):
+        self.sign_in()
+        for name in ("reboot", "shut-down"):
+            with self.subTest(name=name):
+                self.assertEqual(self.call("/api/remote/do", {"ids": [PI, OTHER], "action": name})[0], 400)
+        self.assertEqual(self.states(), [])
+        self.assertEqual([a["name"] for a in self.call("/api/remote")[1]["actions"] if not a["all"]], ["reboot", "shut-down"])
+
+    def test_a_restarted_hub_never_sends_held_work(self):
+        self.remote.request([PI, OTHER], "restart-miner", {}, {}, "192.0.2.1")
+        self.start()
+        self.assertEqual(self.states(), ["lost", "lost"])
+        self.assertEqual(self.handed(OTHER), [])
+
+
+class LogResultTests(unittest.TestCase):
+    def test_only_a_log_keeps_its_line_breaks_and_length(self):
+        self.assertEqual(remote.clean_text("show-log", "line one\nline two\x1b[31m\n"), "line one\nline two[31m\n")
+        kept = remote.clean_text("show-log", "old\n" + "x" * 5000)
+        self.assertEqual(kept, "x" * actions.RESULT_LIMITS["show-log"])  # The newest part of the log.
+        self.assertEqual(remote.clean_text("find-me", "one\ntwo" + "y" * 900), ("onetwo" + "y" * 900)[:actions.RESULT_LIMIT - 1])
+        self.assertEqual(remote.clean_text("show-log", None), "")
+
+    def test_show_log_takes_only_its_own_choices(self):
+        self.assertEqual(actions.checked("show-log", {"of": "miner"})[1], {"of": "miner"})
+        for args in ({}, {"of": "ssh"}, {"of": "miner", "lines": "9"}, {"of": ["miner"]}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                actions.checked("show-log", args)
+
+
 class HelperTests(unittest.TestCase):
     def light(self, name, trigger):
         folder = Path(tempfile.mkdtemp())
@@ -397,6 +484,74 @@ class HelperTests(unittest.TestCase):
         calls, heard = self.going("reboot", minutes_late=3)
         self.assertNotIn(("reboot",), calls)
         self.assertEqual((heard[0]["ok"], heard[0]["text"]), (False, "The hub couldn't be reached in time, so this wasn't done."))
+
+    def test_restart_wifi_always_turns_it_back_on(self):
+        net = Path(tempfile.mkdtemp())
+        (net / "eth0").mkdir()
+        with mock.patch.object(helper, "NET", net):
+            self.assertEqual(helper.restart_wifi({}), (False, "This computer has no Wi-Fi."))
+        (net / "wlan0" / "wireless").mkdir(parents=True)
+        calls = []
+        with mock.patch.object(helper, "NET", net), mock.patch.object(helper, "nmcli", lambda *a: calls.append(a) or (True, "")), \
+                mock.patch.object(helper.shutil, "which", lambda name: None):
+            self.assertFalse(helper.restart_wifi({})[0])
+        with mock.patch.object(helper, "NET", net), mock.patch.object(helper, "nmcli", lambda *a: calls.append(a) or (True, "")), \
+                mock.patch.object(helper.shutil, "which", lambda name: "/usr/bin/nmcli"):
+            ok, _, later = helper.restart_wifi({}, sleep=mock.Mock(side_effect=KeyboardInterrupt))
+            self.assertTrue(ok)
+            self.assertEqual(calls, [])  # Nothing happens until the hub has the answer.
+            with self.assertRaises(KeyboardInterrupt):
+                later()
+        self.assertEqual(calls, [("radio", "wifi", "off"), ("radio", "wifi", "on")])
+
+    def test_show_log_hides_keys_and_wallets(self):
+        wallet, token = "4" + "A" * 94, "k" * 43
+        printed = f"Jan 01 10:00:00 pi python3[1]: pool login {wallet}\nJan 01 10:00:01 pi python3[1]: token {token}\n" \
+                  "Jan 01 10:00:02 pi python3[1]: /opt/mindful-fleet/reporter/mindful_fleet_reporter.py started\n"
+        done = mock.Mock(returncode=0, stdout=printed)
+        with mock.patch.object(helper.subprocess, "run", return_value=done) as run:
+            ok, text = helper.show_log({"of": "reporter"})
+        self.assertTrue(ok)
+        self.assertEqual(run.call_args.args[0][-1], "mindful-fleet-reporter.service")
+        self.assertNotIn(wallet, text)
+        self.assertNotIn(token, text)
+        self.assertIn("(wallet hidden)", text)
+        self.assertIn("token (hidden)", text)
+        self.assertIn("/opt/mindful-fleet/reporter/mindful_fleet_reporter.py started", text)
+        with mock.patch.object(helper, "running_miner", lambda: None), mock.patch.object(helper, "noted_miner", lambda: None):
+            self.assertEqual(helper.show_log({"of": "miner"}), (False, helper.NO_MINER))
+
+    def test_long_results_go_in_as_many_questions_as_they_need(self):
+        secret, told = signing.new_secret(), []
+        orders = [[{"id": str(n), "action": "show-log", "args": {"of": "reporter"}} for n in range(6)]]
+
+        def pretend_hub(_hub, _device, _secret, results):
+            told.append(results)
+            return orders.pop(0) if orders else []
+        with mock.patch.object(helper, "ask", pretend_hub), \
+                mock.patch.dict(helper.DOES, {"show-log": lambda args: (True, "line\n" * 1000)}):
+            helper.run("http://192.0.2.1", PI, secret, sleep=lambda s: None, rounds=6)
+        sizes = [len(json.dumps(batch).encode()) for batch in told if batch]
+        self.assertGreater(len(sizes), 1)
+        self.assertTrue(all(size <= helper.RESULTS_BYTES for size in sizes), sizes)
+        self.assertEqual(sorted(r["id"] for batch in told for r in batch), [str(n) for n in range(6)])
+
+    def test_a_reboot_waits_for_its_own_result_and_nothing_new_starts_first(self):
+        secret, events, find_me = signing.new_secret(), [], mock.Mock()
+        orders = [[{"id": str(n), "action": "show-log", "args": {"of": "reporter"}} for n in range(4)]
+                  + [{"id": "r", "action": "reboot", "args": {}}], [{"id": "f", "action": "find-me", "args": {}}]]
+
+        def pretend_hub(_hub, _device, _secret, results):
+            events.extend(("told", r["id"], r["ok"]) for r in results)
+            return orders.pop(0) if orders else []
+        systemctl = lambda *a: events.append(a) or (True, "")  # noqa: E731
+        with mock.patch.object(helper, "ask", pretend_hub), mock.patch.object(helper, "systemctl", systemctl), \
+                mock.patch.dict(helper.DOES, {"show-log": lambda args: (True, "line\n" * 1000), "find-me": find_me}):
+            helper.run("http://192.0.2.1", PI, secret, sleep=lambda s: None, rounds=6)
+        find_me.assert_not_called()
+        self.assertEqual(events.count(("reboot",)), 1)
+        self.assertLess(events.index(("told", "r", True)), events.index(("reboot",)))
+        self.assertIn(("told", "f", False), events)  # Said it wasn't done, rather than leaving the hub waiting.
 
     def test_redirects_are_not_followed(self):
         self.assertIsNone(helper.NoRedirects().redirect_request(None, None, 302, "", {}, "http://192.0.2.9/"))

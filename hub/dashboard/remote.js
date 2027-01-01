@@ -4,7 +4,7 @@
   "use strict";
 
   const STATES = { waiting: "Waiting for the Pi", sent: "Working on it", done: "Done", failed: "Didn't work",
-    missed: "Missed", lost: "Stopped", dropped: "Stopped", unknown: "No answer" };
+    missed: "Missed", lost: "Stopped", dropped: "Stopped", unknown: "No answer", held: "Waiting for the first Pi" };
   let shown = null; // The hub's last answer.
   let lockAt = 0;
   let timer = null;
@@ -69,6 +69,35 @@
     for (const button of document.querySelectorAll("#remote-lists button")) button.disabled = left === 0;
   }
 
+  // One button per action, and one per choice for an action that takes one (Show log: reporter, miner, remote).
+  function buttonsFor(ids, name) {
+    const everyone = ids.length > 1;
+    const wanted = shown.actions.filter((action) => !everyone || action.all);
+    return wanted.flatMap((action) => {
+      const [key] = Object.keys(action.args);
+      const choices = key ? action.args[key].map((value) => ({ [key]: value })) : [{}];
+      return choices.map((args) => {
+        const label = key ? `${action.label}: ${args[key]}` : action.label;
+        const node = press(label, `${label}: ${name}`, () => {
+          if (action.confirm && !node.dataset.sure) {
+            node.dataset.sure = "yes";
+            node.textContent = `Press again: ${label}`;
+            const hub = ids.includes(shown.hub) && ["reboot", "shut-down"].includes(action.name) ? " This is your hub, so the dashboard goes off too." : "";
+            const first = everyone && action.changes ? " One Pi goes first; the others only once it has worked." : "";
+            say(`${label} on ${name}? ${action.confirm}${first}${hub}`);
+            setTimeout(() => { delete node.dataset.sure; node.textContent = label; }, 8000);
+            return;
+          }
+          delete node.dataset.sure;
+          node.textContent = label;
+          void send("/api/remote/do", { ids, action: action.name, args }, `Asked ${name}. It picks this up within a few seconds.`);
+        });
+        node.title = action.meaning;
+        return node;
+      });
+    });
+  }
+
   function draw() {
     const open = secondsLeft() > 0;
     const lists = byId("remote-lists");
@@ -89,25 +118,12 @@
     }
     if (shown.on.length) {
       const list = make("ul", "find-pis-list");
+      if (shown.on.length > 1) {
+        list.appendChild(line(make("strong", "", "All Pis"), " ", ...buttonsFor(shown.on, "all Pis")));
+      }
       for (const id of shown.on) {
         const name = nameOf(id);
-        const buttons = shown.actions.map((action) => {
-          const node = press(action.label, `${action.label}: ${name}`, () => {
-            if (action.confirm && !node.dataset.sure) {
-              node.dataset.sure = "yes";
-              node.textContent = `Press again: ${action.label}`;
-              const hub = id === shown.hub && ["reboot", "shut-down"].includes(action.name) ? " This is your hub, so the dashboard goes off too." : "";
-              say(`${action.label} on ${name}? ${action.confirm}${hub}`);
-              setTimeout(() => { delete node.dataset.sure; node.textContent = action.label; }, 8000);
-              return;
-            }
-            delete node.dataset.sure;
-            node.textContent = action.label;
-            void send("/api/remote/do", { ids: [id], action: action.name }, `Asked ${name}. It picks this up within a few seconds.`);
-          });
-          node.title = action.meaning;
-          return node;
-        });
+        const buttons = buttonsFor([id], name);
         const off = press("Turn off", `Turn remote off for ${name}`, () => {
           if (off.dataset.sure) {
             void send("/api/remote/forget", { id }, `Remote is off for ${name}. To turn it back on, run remote on at that Pi.`);
@@ -129,8 +145,15 @@
       for (const entry of shown.log.slice(0, 10)) {
         const action = shown.actions.find((a) => a.name === entry.action);
         const when = window.MindfulClock ? window.MindfulClock(entry.when) : "";
-        list.appendChild(line(make("strong", "", `${action ? action.label : entry.action}: ${entry.name}`),
-          make("div", "soft", [when, STATES[entry.state] || entry.state, entry.text].filter(Boolean).join(" · "))));
+        const long = entry.text.includes("\n");
+        const item = line(make("strong", "", `${action ? action.label : entry.action}: ${entry.name}`),
+          make("div", "soft", [when, STATES[entry.state] || entry.state, long ? "" : entry.text].filter(Boolean).join(" · ")));
+        if (long) {
+          const box = make("details", "remote-log");
+          box.append(make("summary", "", "The log"), make("pre", "", entry.text));
+          item.appendChild(box);
+        }
+        list.appendChild(item);
       }
       parts.push(make("h3", "remote-heading", "What was done"), list);
     }

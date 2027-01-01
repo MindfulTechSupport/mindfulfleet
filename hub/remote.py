@@ -1,5 +1,8 @@
 """Remote actions on the hub: which Pis allow them, the queue, and the log of what was done.
 
+An action for several Pis at once that changes something goes to one Pi first. The others get it only once that Pi
+says it worked; if it didn't, they're left alone. Reboot and Shut down go to one Pi at a time.
+
 The rules (doc 16): a Pi takes part only after someone runs `remote on` at that Pi and the owner allows it on the
 dashboard; every message is signed (engine/remote/signing.py); the dashboard has to be unlocked with the password
 for each 15 minutes of use; Pis ask the hub, and the hub never connects to a Pi.
@@ -24,7 +27,8 @@ LOG_SECONDS = 90 * 86400
 MAX_LOG = 2000
 MAX_QUEUE = 20  # Per Pi.
 MAX_PENDING = 256
-RESULT_TEXT = 500
+FIRST_WAIT = "Waits for the first Pi to finish."
+FIRST_FAILED = "The first Pi didn't manage it, so this one wasn't touched."
 _DEVICE = re.compile(r"[0-9a-f]{8,64}")
 
 
@@ -83,7 +87,7 @@ class Remote:
         except (OSError, ValueError, TypeError):
             return []
         for entry in log:  # The queue isn't kept across a restart, so nothing old can run by surprise.
-            if entry["state"] in ("waiting", "sent"):
+            if entry["state"] in ("waiting", "sent", "held"):
                 entry.update(state="lost", text="The hub restarted before this finished.")
         return log
 
@@ -141,11 +145,26 @@ class Remote:
         self._secrets = devices  # Only once it's safely saved.
 
     def _drop_waiting(self, device, why):
-        dropped = self._queue.pop(device, None)
-        for entry in dropped or ():
+        dropped = list(self._queue.pop(device, None) or ())
+        dropped += [e for e in self._log if e["device"] == device and e["state"] == "held"]
+        for entry in dropped:
             entry.update(state="dropped", text=why)
+            self._settle(entry)
         if dropped:
             self._save_log()
+
+    def _settle(self, entry):
+        """Once the first Pi of a group has finished, the rest of the group goes ahead or is left alone."""
+        if not entry.get("first") or entry["state"] in ("waiting", "sent"):
+            return
+        worked, now = entry["state"] == "done", self._clock()
+        for other in self._log:
+            if other.get("group") == entry["group"] and other["state"] == "held":
+                if worked and other["device"] in self._secrets:
+                    other.update(state="waiting", when=now, text="")
+                    self._queue.setdefault(other["device"], deque()).append(other)
+                else:
+                    other.update(state="dropped", text=FIRST_FAILED)
 
     # ---------- actions ----------
 
@@ -166,24 +185,36 @@ class Remote:
                     raise RemoteError("Remote isn't on for one of those Pis.")
                 if len(self._queue.get(device, ())) >= MAX_QUEUE:
                     raise RemoteError("That Pi already has a lot waiting. Try again in a minute.", 429)
-            now = self._clock()
+            if len(devices) > 1 and action.name in actions.ONE_AT_A_TIME:
+                raise RemoteError(f"{action.label} goes to one Pi at a time.", 400)
+            now, group = self._clock(), secrets.token_hex(8)
+            staged = action.changes and len(devices) > 1
             entries = [{"id": secrets.token_hex(8), "when": now, "device": device, "name": names.get(device, "a Pi"),
                         "action": action.name, "args": args, "who": who, "state": "waiting", "text": ""} for device in devices]
+            if staged:
+                for number, entry in enumerate(entries):
+                    entry.update(group=group, first=number == 0)
+                    if number:
+                        entry.update(state="held", text=FIRST_WAIT)
             self._log.extend(entries)
             self._save_log()
             for entry in entries:
-                self._queue.setdefault(entry["device"], deque()).append(entry)
+                if entry["state"] == "waiting":
+                    self._queue.setdefault(entry["device"], deque()).append(entry)
             return copy.deepcopy(entries)
 
     def _tidy(self):
         now, changed = self._clock(), False
         for queue in self._queue.values():
             while queue and now - queue[0]["when"] > PICKUP_SECONDS:
-                queue.popleft().update(state="missed", text="The Pi didn't pick this up in time, so it won't run.")
+                missed = queue.popleft()
+                missed.update(state="missed", text="The Pi didn't pick this up in time, so it won't run.")
+                self._settle(missed)
                 changed = True
         for entry in self._log:
             if entry["state"] == "sent" and now - entry["when"] > RESULT_SECONDS:
                 entry.update(state="unknown", text="The Pi took this but hasn't said how it went.")
+                self._settle(entry)
                 changed = True
         if changed:
             self._save_log()
@@ -217,9 +248,11 @@ class Remote:
                 continue
             for entry in self._log:
                 if entry.get("id") == result.get("id") and entry.get("device") == device and entry["state"] in ("sent", "unknown"):
-                    text = result.get("text") if isinstance(result.get("text"), str) else ""
+                    settled = entry["state"] == "sent"  # An unknown first Pi already let its group go.
                     entry.update(state="done" if result.get("ok") is True else "failed", finished=self._clock(),
-                                 text="".join(ch for ch in text[:RESULT_TEXT] if ch.isprintable()))
+                                 text=clean_text(entry["action"], result.get("text")))
+                    if settled:
+                        self._settle(entry)
                     changed = True
         if changed:
             self._save_log()
@@ -233,6 +266,17 @@ class Remote:
                     "waiting": [{"id": d, "name": p["name"], "code": signing.pairing_code(p["secret"])}
                                 for d, p in sorted(self._pending.items()) if p["until"] > now],
                     "actions": [{"name": a.name, "label": a.label, "meaning": a.meaning, "changes": a.changes,
-                                 "confirm": a.confirm}
+                                 "confirm": a.confirm, "args": {k: list(v) for k, v in a.args.items()},
+                                 "all": a.name not in actions.ONE_AT_A_TIME}
                                 for a in actions.ACTIONS.values()],
-                    "log": copy.deepcopy(self._log[-50:][::-1])}
+                    "log": [{**e, "text": e["text"] if number < 10 else e["text"][:actions.RESULT_LIMIT]}
+                            for number, e in enumerate(copy.deepcopy(self._log[-50:][::-1]))]}
+
+
+def clean_text(action, text):
+    """What a Pi said, kept to its length, with nothing that isn't plain text. Only a log keeps its line breaks."""
+    if not isinstance(text, str):
+        return ""
+    keep = "\n" if action in actions.MULTILINE else ""
+    text = text[-actions.RESULT_LIMITS.get(action, actions.RESULT_LIMIT):] if keep else text[:actions.RESULT_LIMIT]
+    return "".join(ch for ch in text if ch.isprintable() or ch in keep)

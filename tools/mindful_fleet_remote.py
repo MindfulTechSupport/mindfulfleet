@@ -10,6 +10,7 @@ Standard library only.
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess  # nosec B404 - fixed commands only, never a shell
 import sys
@@ -33,6 +34,14 @@ PROC = Path("/proc")
 MINER_NOTE = Path("/var/lib/mindful-fleet-remote/miner-service")  # Which service to start again after a pause.
 UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9@_.:-]{0,120}\.service")
 AFTER_SECONDS = 60  # A reboot or shutdown happens only this soon after it was asked for, never later by surprise.
+NET = Path("/sys/class/net")
+WIFI_OFF_SECONDS = 3
+LOG_LINES = 40
+LOG_UNITS = {"reporter": "mindful-fleet-reporter.service", "remote": "mindful-fleet-remote.service"}
+# A Monero wallet address (standard, sub-address or integrated), and any long run of key-like characters.
+WALLET = re.compile(r"(?<![0-9A-Za-z])[48][1-9A-HJ-NP-Za-km-z]{93,105}(?![0-9A-Za-z])")
+KEYLIKE = re.compile(r"[A-Za-z0-9_-]{32,}")  # The fleet token and remote secrets look like this; paths don't.
+RESULTS_BYTES = 12 * 1024  # What one question may carry, leaving room inside a message.
 
 
 class NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -169,7 +178,56 @@ def restart_reporter(_args):
     return ok, "Restarted the reporter." if ok else f"Couldn't restart the reporter: {words}"
 
 
-# These two answer first and act once the hub has the answer, or the dashboard would never hear about it.
+def wifi_device():
+    """This computer's Wi-Fi adapter's name, or None."""
+    found = sorted(folder.name for folder in NET.glob("*") if (folder / "wireless").is_dir() or (folder / "phy80211").exists())
+    return found[0] if found else None
+
+
+def nmcli(*args):
+    try:
+        done = subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=30, check=False)  # noqa: S603, S607 - fixed command
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, type(error).__name__
+    return done.returncode == 0, (done.stdout or done.stderr).strip()[:200]
+
+
+def restart_wifi(_args, sleep=time.sleep):
+    if wifi_device() is None:
+        return False, "This computer has no Wi-Fi."
+    if shutil.which("nmcli") is None:
+        return False, "This computer doesn't use NetworkManager, so MindfulFleet can't restart its Wi-Fi."
+
+    def off_and_on():
+        try:
+            nmcli("radio", "wifi", "off")
+            sleep(WIFI_OFF_SECONDS)
+        finally:
+            nmcli("radio", "wifi", "on")  # Always, whatever happened above.
+    return True, "Restarting Wi-Fi now. Its card should come back within a minute.", off_and_on
+
+
+def hide_secrets(text):
+    return KEYLIKE.sub("(hidden)", WALLET.sub("(wallet hidden)", text))
+
+
+def show_log(args):
+    unit = (running_miner() or noted_miner()) if args["of"] == "miner" else LOG_UNITS[args["of"]]
+    if not unit:
+        return False, NO_MINER
+    try:
+        done = subprocess.run(["journalctl", "--no-pager", "--output=short", "-n", str(LOG_LINES), "-u", unit],  # noqa: S603, S607
+                              capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return False, f"Couldn't read the log ({type(error).__name__})."
+    lines = [hide_secrets(line) for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode != 0 or not lines:
+        return False, f"Nothing in the log for {unit} yet." if done.returncode == 0 else "Couldn't read the log."
+    text = "\n".join(lines)
+    return True, text[-actions.RESULT_LIMITS["show-log"]:]
+
+
+# These answer first and act once the hub has the answer, or the dashboard would never hear about it.
 
 def reboot(_args):
     return True, "Restarting now. Its card comes back in a minute or two.", lambda: systemctl("reboot")
@@ -180,7 +238,8 @@ def shut_down(_args):
 
 
 DOES = {"find-me": find_me, "pause-mining": pause_mining, "resume-mining": resume_mining, "restart-miner": restart_miner,
-        "restart-reporter": restart_reporter, "reboot": reboot, "shut-down": shut_down}
+        "restart-reporter": restart_reporter, "reboot": reboot, "shut-down": shut_down, "restart-wifi": restart_wifi,
+        "show-log": show_log}
 
 
 def do(item):
@@ -196,7 +255,19 @@ def do(item):
         ok, text, *after = work(args)
     except Exception as error:  # noqa: BLE001 - one failed action never stops the helper
         ok, text, after = False, f"It didn't work ({type(error).__name__}).", []
-    return {"id": ident, "ok": ok, "text": text}, after[0] if ok and after else None
+    limit = actions.RESULT_LIMITS.get(action.name, actions.RESULT_LIMIT)
+    return {"id": ident, "ok": ok, "text": text[-limit:] if action.name in actions.MULTILINE else text[:limit]}, \
+        after[0] if ok and after else None
+
+
+def fitting(results):
+    """As many results, from the oldest, as one question can carry (always at least one)."""
+    size = 0
+    for count, result in enumerate(results):
+        size += len(json.dumps(result, separators=(",", ":")).encode())
+        if size > RESULTS_BYTES and count:
+            return results[:count]
+    return results
 
 
 def ask(hub, device, secret, results):
@@ -210,31 +281,42 @@ def ask(hub, device, secret, results):
     return wanted if isinstance(wanted, list) else []
 
 
+BUSY = "Not done: this Pi was about to restart something. Try again in a minute."
+
+
 def run(hub, device, secret, sleep=time.sleep, rounds=None, clock=time.monotonic):
     results, gap, said = [], POLL_SECONDS, None
-    after, asked_at = None, 0
+    after, after_result, asked_at = None, None, 0
+
+    def told():  # Whether the result of what's about to happen has reached the hub.
+        return not any(result is after_result for result in results)
+
     while rounds is None or rounds > 0:
         rounds = None if rounds is None else rounds - 1
-        if after and clock() - asked_at > AFTER_SECONDS:
+        if after and not told() and clock() - asked_at > AFTER_SECONDS:
             after = None  # Too late: doing it now would be a surprise. Say so instead.
-            results[-1].update(ok=False, text="The hub couldn't be reached in time, so this wasn't done.")
+            after_result.update(ok=False, text="The hub couldn't be reached in time, so this wasn't done.")
         try:
-            wanted = ask(hub, device, secret, results)
-            results, gap = [], POLL_SECONDS  # The signed answer means the hub has them.
+            sending = fitting(results)
+            wanted = ask(hub, device, secret, sending)
+            results, gap = results[len(sending):], POLL_SECONDS  # The signed answer means the hub has them.
             if said:
                 print("Back in touch with the hub.", flush=True)
             said = None
-            if after:
+            if after and told():
                 doing, after = after, None
                 doing()
+            if after:  # Its result is still on the way; nothing new starts before it happens.
+                results += [{"id": item.get("id") if isinstance(item, dict) else None, "ok": False, "text": BUSY} for item in wanted]
+                continue
             for item in wanted:
                 result, then = do(item)
                 results.append(result)
                 if then:
-                    after, asked_at = then, clock()
+                    after, after_result, asked_at = then, result, clock()
                     break  # Nothing else starts once it's going down.
             if results:
-                continue  # Say how it went straight away.
+                continue  # Say how it went straight away; anything that didn't fit goes next.
         except (OSError, ValueError) as error:
             waiting = isinstance(error, urllib.error.HTTPError) and error.code == 403
             words = ("Waiting to be allowed: open the dashboard, unlock Remote and allow this Pi." if waiting
