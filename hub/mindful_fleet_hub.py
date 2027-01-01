@@ -1484,7 +1484,9 @@ def main(argv=None):
             history = None
     remote = None
     if remote_actions is not None and not args.demo and args.state:
-        remote = remote_actions.Remote(Path(args.state).parent, hub_id=updates.own_id())
+        # The remote keys and the schedules always live in the flavor's own state folder, never in a folder named on
+        # the command line: they're what lets the hub act on computers.
+        remote = remote_actions.Remote(Path(FLAVOR["state_dir"]), hub_id=updates.own_id())
         if remote.broken:
             print(remote.broken, file=sys.stderr, flush=True)
     updating = None
@@ -1494,7 +1496,7 @@ def main(argv=None):
     allowed = allowed_hosts_setting(setting("ALLOWED_HOSTS")) + own_names()
     scheduled = None
     if remote is not None and args.state and not args.demo:
-        scheduled = scheduling.Schedules(Path(args.state).with_name("schedules.json"), remote, fleet.names,
+        scheduled = scheduling.Schedules(Path(FLAVOR["state_dir"]) / "schedules.json", remote, fleet.names,
                                          plus=lambda: plan.current()["plus"])
         if scheduled.broken:
             print(scheduled.broken, file=sys.stderr, flush=True)

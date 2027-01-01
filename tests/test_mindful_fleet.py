@@ -1275,6 +1275,9 @@ class StatePathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(hub.checked_state_path(f"{folder}/fleet.json"), os.path.realpath(f"{folder}/fleet.json"))
         self.assertEqual(hub.checked_state_path("/var/lib/mindful-fleet/fleet.json"), os.path.realpath("/var/lib/mindful-fleet/fleet.json"))
+        source = (Path(hub.__file__)).read_text()
+        self.assertIn('remote_actions.Remote(Path(FLAVOR["state_dir"]),', source)  # Remote keys: the state folder only.
+        self.assertIn('scheduling.Schedules(Path(FLAVOR["state_dir"]) / "schedules.json",', source)
         for bad in ("/etc/mindful-fleet/hub.env", "/etc/passwd.json", "/var/lib/mindful-fleet/../../etc/x.json", "fleet.txt"):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 hub.checked_state_path(bad)
