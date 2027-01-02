@@ -333,3 +333,51 @@ code { font-family: ui-monospace, monospace; }
 .eye { display: inline-flex; align-items: center; justify-content: center; padding: 6px; border: 1px solid var(--track); border-radius: 8px; background: var(--card); color: var(--ink); cursor: pointer; }
 .eye:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .password-wrap label { flex: 1; }
+
+/* Windows and Mac computers (computers.js) */
+.computers { margin-top: 32px; }
+.computers .help { margin: 0 0 12px; }
+.computer { background: var(--card); border-radius: 24px; overflow: hidden; }
+.computer-head { padding: 14px 18px; background: color-mix(in srgb, var(--neutral) 26%, var(--card)); }
+.computer-head h3 { margin: 0; font-size: 1.2rem; overflow-wrap: anywhere; }
+.computer-head p { margin: 0; }
+.computer-body { display: grid; gap: 10px; padding: 16px 18px; }
+.computer-body label { display: grid; gap: 4px; font-weight: 600; }
+.computer-id { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.computer-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.computer-link { display: flex; align-items: center; justify-content: center; min-height: 36px; padding: 6px 12px; border: 1.5px solid var(--track); border-radius: 10px; color: var(--ink); font-weight: 700; text-decoration: none; }
+.computer-link:hover { border-color: var(--neutral); }
+.computer-link.main { min-height: 44px; background: var(--neutral); border-color: var(--neutral); color: var(--card); }
+
+/* A setting typed into a small box, with its range written beside it (Controls size) */
+.tools .size.typed { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.tools .size.typed input { width: 4.5em; flex: none; }
+.tools .size.typed .slider-value { flex: 1 1 14em; min-width: 0; text-align: left; }
+.tools .size.typed > span:first-child { flex: 0 0 10em; }
+
+/* Remote (remote.js) */
+.remote-code { font-variant-numeric: tabular-nums; letter-spacing: .05em; }
+.remote-heading { margin: 14px 0 4px; font-size: 1rem; }
+#remote-unlock[hidden], #remote-open[hidden] { display: none; }
+.remote-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.remote-line .soft { flex-basis: 100%; }
+
+.remote-log pre {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 0.8rem;
+}
+
+.schedule-form fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0.4rem 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.8rem;
+}
+
+.schedule-form legend {
+  font-weight: 600;
+}

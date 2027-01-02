@@ -26,29 +26,101 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import alerts  # noqa: E402
 import auth  # noqa: E402
 import discover  # noqa: E402
 import health  # noqa: E402
-import history_store  # noqa: E402
 import plan as plans  # noqa: E402
-import xlsx  # noqa: E402
+import updates  # noqa: E402
 from averages import History  # noqa: E402
 
+# History and Export live in the Plus pack (packs/plus), outside the free hub (D-111). It goes ahead of the hub's own
+# folder, so an updated Pi never picks up the copies older versions kept there. The hub runs without the pack too.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "packs" / "plus"))
+try:
+    import history_store
+    import xlsx
+except ModuleNotFoundError as error:
+    if error.name not in ("history_store", "xlsx"):
+        raise
+    history_store = xlsx = None
+
+# The flavor (doc 22): this product's name, command, settings names, port and update address come from
+# flavors/<name> next to the hub's folder (/opt/mindful-fleet on a Pi, or the repository when run from source).
+APP_ROOT = Path(__file__).resolve().parent.parent
+FLAVOR_NAME = "mindfulfleet"
+# MindfulFleet's own values, used only by an install that doesn't have the engine and flavor folders yet (they
+# arrive with the next update). A test keeps them equal to flavors/mindfulfleet, so nothing differs either way.
+BUILT_IN_FLAVOR = {
+    "product": "MindfulFleet", "command": "mindful-fleet", "service_prefix": "mindful-fleet",
+    "settings_prefix": "MINDFUL_FLEET_", "settings_dir": "/etc/mindful-fleet", "port": 8742,
+    "updates": {"source": "github", "repo": "MindfulTechSupport/mindfulfleet", "branch": "release"},
+}
+
+
+def load_hub_flavor(root=APP_ROOT, name=FLAVOR_NAME):
+    """The hub's flavor. Without the engine or flavor folder, or with a broken flavor, the hub keeps its built-in
+    MindfulFleet values and says how to fix it: the dashboard matters more than the folder."""
+    built_in = BUILT_IN_FLAVOR
+    fix = f"Run sudo {built_in['command']} update to put it back; until then the hub uses its built-in settings."
+    try:
+        if (Path(root) / "engine").is_dir() and str(root) not in sys.path:
+            sys.path.insert(1, str(root))  # After the hub's own folder, before anything installed system-wide
+        from engine.flavor import FlavorError, load_flavor
+    except ImportError:
+        print(f"{built_in['product']}: the engine folder is missing. {fix}", file=sys.stderr, flush=True)
+        return dict(built_in)
+    try:
+        return load_flavor(Path(root) / "flavors" / name)
+    except FlavorError as error:
+        print(f"{built_in['product']}: {error} {fix}", file=sys.stderr, flush=True)
+        return dict(built_in)
+
+
+def release_version_url(updates):
+    """Where the hub asks which version is newest: the flavor's GitHub release line, or nowhere for other sources."""
+    if updates.get("source") != "github":
+        return None
+    return f"https://raw.githubusercontent.com/{updates['repo']}/{updates['branch']}/VERSION"
+
+
+FLAVOR = load_hub_flavor()
+try:
+    import remote as remote_actions  # Needs the engine folder, which load_hub_flavor has just looked for.
+    import schedules as scheduling
+except ImportError:
+    remote_actions = scheduling = None  # An install without the engine yet: everything else works, and Remote says to update.
+PRODUCT = FLAVOR["product"]
+COMMAND = FLAVOR["command"]
+SETTINGS_PREFIX = FLAVOR["settings_prefix"]
+SETTINGS_FILE = f"{FLAVOR['settings_dir']}/hub.env"
+HUB_SERVICE = f"{FLAVOR['service_prefix']}-hub"
+
+
+def setting(key, default=None):
+    """One of the hub's settings from its environment, such as MINDFUL_FLEET_PORT for key PORT."""
+    return os.environ.get(SETTINGS_PREFIX + key, default)
+
+
 VERSION = "0.2.17"
-DEFAULT_PORT = 8742
+DEFAULT_PORT = FLAVOR["port"]
 MAX_BODY_BYTES = 16 * 1024
 MAX_PIS = 256
 HISTORY_SAMPLES = 120  # 30 minutes at the default 15-second interval.
 SAVE_EVERY_SECONDS = 300  # Every 5 minutes, to spare SD cards.
 UPDATE_CHECK_SECONDS = 6 * 3600
-RELEASE_VERSION_URL = "https://raw.githubusercontent.com/MindfulTechSupport/mindfulfleet/release/VERSION"
+RELEASE_VERSION_URL = release_version_url(FLAVOR["updates"])
 MAX_LAYOUT_BYTES = 16 * 1024
+MAX_COMPUTERS_BYTES = 16 * 1024
+MAX_COMPUTERS = 64
+COMPUTER_KINDS = ("windows", "mac")
 MAX_AUTH_BYTES = 1024
+MAX_REMOTE_BYTES = 16 * 1024
 MAX_HISTORY_BYTES = 4 * 1024
 MAX_IMPORT_BYTES = 2 * 1024 * 1024  # A saved 24 hours for a big fleet is a few hundred KB.
 EXPORT_EVERY = (0, 3600, 86400)  # Each snapshot, hourly averages, daily averages.
-NEEDS_PLUS = "History is part of MindfulFleet Plus."
-NEEDS_PRO = "Exporting History is part of MindfulFleet Pro."
+NEEDS_PLUS = f"History is part of {PRODUCT} Plus."
+NEEDS_PRO = f"Exporting History is part of {PRODUCT} Pro."
 HISTORY_READINGS = ("temp", "hashrate", "watts", "cpu", "fan", "memory", "clock", "sensor_watts")
 _VERSION_RE = re.compile(r"^\d+(\.\d+){1,3}$")
 DASHBOARD_DIR = Path(__file__).resolve().parent / "dashboard"
@@ -58,6 +130,8 @@ STATIC_FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/palettes.js": ("palettes.js", "text/javascript; charset=utf-8"),
     "/region.js": ("region.js", "text/javascript; charset=utf-8"),
+    "/computers.js": ("computers.js", "text/javascript; charset=utf-8"),
+    "/remote.js": ("remote.js", "text/javascript; charset=utf-8"),
 }
 # Region and units (Settings): the same choices as hub/dashboard/region.js. The first one is the default.
 REGION_CHOICES = {
@@ -66,6 +140,8 @@ REGION_CHOICES = {
     "clock": ("auto", "12", "24"),
     "sizes": ("binary", "decimal"),
     "speed": ("bytes", "bits"),
+    "numbers": ("auto", "comma", "dot", "space"),
+    "week": ("auto", "mon", "sun", "sat"),
 }
 REGION_CURRENCIES = ("USD", "EUR", "GBP", "CAD", "AUD", "NZD", "CHF", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "JPY",
                      "CNY", "INR", "BRL", "MXN", "ZAR", "KRW", "SGD", "HKD", "PHP", "ILS", "TRY")
@@ -77,8 +153,8 @@ LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".localhost", ".t
 _HOST_HEADER_RE = re.compile(r"^(?:\[([0-9a-f:.]+)\]|([a-z0-9.-]+))(?::(\d{1,5}))?$")
 HOST_REFUSED = ("This hub didn't answer to the name \"{name}\", because a web page from another site could use a name "
                 "like that to reach it. Open it by its IP address or its name.local instead. To keep using this name, "
-                "add it to MINDFUL_FLEET_ALLOWED_HOSTS in /etc/mindful-fleet/hub.env (names separated by commas; "
-                ".example.com allows every name under it), then run: sudo systemctl restart mindful-fleet-hub\n")
+                f"add it to {SETTINGS_PREFIX}ALLOWED_HOSTS in {SETTINGS_FILE} (names separated by commas; "
+                f".example.com allows every name under it), then run: sudo systemctl restart {HUB_SERVICE}\n")
 
 
 def _is_ip(text):
@@ -108,7 +184,7 @@ def host_allowed(header, extra=()):
 
 
 def allowed_hosts_setting(text):
-    """MINDFUL_FLEET_ALLOWED_HOSTS: extra names the owner uses for the hub, separated by commas."""
+    """The ALLOWED_HOSTS setting (MINDFUL_FLEET_ALLOWED_HOSTS): extra names the owner uses for the hub, separated by commas."""
     names = []
     for part in (text or "").split(","):
         name = part.strip().lower()
@@ -133,6 +209,7 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 _ID_RE = re.compile(r"^[a-f0-9]{8,64}$")
+_RUSTDESK_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{5,31}")
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 _IP_RE = re.compile(r"^[0-9a-fA-F:.]{2,45}$")
 
@@ -188,6 +265,53 @@ def _ups(value):
 
     return {"name": _text(value.get("name"), 40) or "UPS", "status": status.strip(),
             "charge": reading("charge", 100), "runtime_s": reading("runtime_s", 10**7), "load": reading("load", 1000)}
+
+
+def _soft(value, low, high):
+    """A number in range, or None: one odd reading inside the system checks drops only itself."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
+        return None
+    return value
+
+
+_NAME_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9@_.:-]{0,120}")
+_BATTERY_STATES = ("charging", "discharging", "full", "not charging", "unknown")
+
+
+def _checks(value):
+    """System checks from the system-checks add-on. Each part is checked on its own, and a bad part is dropped."""
+    if not isinstance(value, dict):
+        return None
+    listed = lambda key, most: value.get(key)[:most] if isinstance(value.get(key), list) else []  # noqa: E731
+    disks = []
+    for disk in listed("disks", 8):
+        if isinstance(disk, dict) and isinstance(disk.get("name"), str) and _NAME_PART.fullmatch(disk["name"][:20]):
+            disks.append({"name": disk["name"][:20],
+                          "kind": disk.get("kind") if disk.get("kind") in ("usb", "nvme", "sd card", "disk") else "disk",
+                          "model": _text(disk.get("model"), 40), "size": _soft(disk.get("size"), 0, 1 << 60),
+                          "read_only": disk.get("read_only") is True, "errors": _whole_count(disk.get("errors"), 1 << 40),
+                          "bridge": _text(disk.get("bridge"), 60), "driver": _text(disk.get("driver"), 20)})
+    raid = [{"name": r["name"], "state": r["state"], "members": _text(r.get("members"), 12)}
+            for r in listed("raid", 4) if isinstance(r, dict) and isinstance(r.get("name"), str)
+            and re.fullmatch(r"md\d{1,4}", r["name"]) and r.get("state") in ("ok", "degraded", "rebuilding", "inactive")]
+    failed = value.get("failed")
+    updates = value.get("updates")
+    battery = value.get("battery")
+    temps = [{"label": _text(t.get("label"), 40) or "sensor", "c": _soft(t.get("c"), -40, 150)}
+             for t in listed("temps", 8) if isinstance(t, dict) and _soft(t.get("c"), -40, 150) is not None]
+    return {
+        "disks": disks,
+        "raid": raid,
+        "failed": [n for n in failed[:10] if isinstance(n, str) and _NAME_PART.fullmatch(n)] if isinstance(failed, list) else None,
+        "updates": {"pending": _whole_count(updates.get("pending"), 100000), "security": _whole_count(updates.get("security"), 100000)}
+        if isinstance(updates, dict) else None,
+        "reboot": value.get("reboot") is True,
+        "iowait": _soft(value.get("iowait"), 0, 100),
+        "battery": {"percent": _soft(battery.get("percent"), 0, 100),
+                    "status": battery.get("status") if battery.get("status") in _BATTERY_STATES else "unknown",
+                    "health": _soft(battery.get("health"), 0, 200)} if isinstance(battery, dict) else None,
+        "temps": temps,
+    }
 
 
 def _sensors(values):
@@ -276,6 +400,7 @@ def clean_report(raw):
         "huge_pages": _whole_count(raw.get("huge_pages"), 1 << 30),
         "thp": raw.get("thp") if raw.get("thp") in ("always", "madvise", "never") else None,
         "ups": _ups(raw.get("ups")),
+        "checks": _checks(raw.get("checks")),
     }
 
 
@@ -288,6 +413,7 @@ class Fleet:
         self._state_path = Path(state_path) if state_path else None
         self._clock = clock
         self._memory_layout = {}
+        self._memory_computers = []
         self.latest_version = None
         self._load()
 
@@ -374,6 +500,12 @@ class Fleet:
         with self._lock:
             return {pi_id: p["report"]["hostname"] for pi_id, p in self._pis.items()}
 
+    def versions(self):
+        """What Update all needs to know about each computer."""
+        with self._lock:
+            return [{"id": i, "name": p["report"]["hostname"], "version": p["report"].get("reporter_version"),
+                     "last_seen": p["last_seen"]} for i, p in self._pis.items()]
+
     def known_addresses(self):
         """{address: name} for every computer that reports, for Find my Pis."""
         with self._lock:
@@ -431,6 +563,30 @@ class Fleet:
         settled["region"] = clean_region({})
         self.save_layout(settled)
 
+    def load_computers(self):
+        """The Windows and Mac computers the owner added by hand. Raises if the saved list can't be read."""
+        path = self._computers_path()
+        if not path:
+            return self._memory_computers
+        try:
+            saved = json.loads(path.read_text())
+        except FileNotFoundError:
+            return []
+        return clean_computers(saved)
+
+    def save_computers(self, computers):
+        path = self._computers_path()
+        if not path:
+            self._memory_computers = computers
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+            json.dump({"computers": computers}, f)
+        os.replace(f.name, path)
+
+    def _computers_path(self):
+        return self._state_path.with_name("computers.json") if self._state_path else None
+
     def _layout_path(self):
         return self._state_path.with_name("layout.json") if self._state_path else None
 
@@ -465,6 +621,25 @@ def clean_layout(raw):
             "region": clean_region(raw.get("region"))}
 
 
+def clean_computers(raw):
+    """Windows and Mac computers added by hand: a name, a kind and a RustDesk ID. Never a password."""
+    computers = raw.get("computers") if isinstance(raw, dict) else None
+    if not isinstance(computers, list) or len(computers) > MAX_COMPUTERS:
+        raise BadReport(f"computers must be a list of up to {MAX_COMPUTERS}")
+    cleaned = []
+    for computer in computers:
+        if not isinstance(computer, dict) or computer.get("kind") not in COMPUTER_KINDS:
+            raise BadReport("each computer needs a kind: windows or mac")
+        name = _text(computer.get("name"), 40)
+        if not name or not name.strip():
+            raise BadReport("each computer needs a name")
+        rustdesk = computer.get("rustdesk", "")
+        if not isinstance(rustdesk, str) or (rustdesk and not _RUSTDESK_ID_RE.fullmatch(rustdesk)):
+            raise BadReport("that doesn't look like a RustDesk ID")
+        cleaned.append({"name": name.strip(), "kind": computer["kind"], "rustdesk": rustdesk})
+    return cleaned
+
+
 def clean_region(raw):
     """Region and units: known choices only, so a bad value can't reach another browser. None means not set yet."""
     if not isinstance(raw, dict):
@@ -483,6 +658,8 @@ def check_latest_version(fleet, stop, url=RELEASE_VERSION_URL):
     """Ask GitHub which version is on the release line, so cards can say when an update is waiting."""
     while True:
         try:
+            if not url:
+                return  # This flavor gets its updates another way, so there's nothing to ask.
             with urllib.request.urlopen(url, timeout=15) as response:  # noqa: S310 - fixed https address
                 text = response.read(32).decode().strip()
             if _VERSION_RE.match(text):
@@ -514,14 +691,15 @@ def _local_text(seconds):
 
 
 def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discovery=None, history=None, plan=None,
-                 allowed_hosts=()):
+                 allowed_hosts=(), remote=None, updating=None, schedules=None):
     """passwords is an auth.Auth. Without one, or before a password is set, the dashboard is open, as before 0.3.0.
     discovery is a discover.Discovery for the Find my Pis button. history is a history_store.HistoryStore and
-    plan a plan.Plan: History needs Plus, and exporting it needs Pro."""
+    plan a plan.Plan: History needs Plus, and exporting it needs Pro. remote is a remote.Remote for remote actions,
+    and updating an updates.UpdateAll for the Update all button."""
     plan = plan or plans.Plan(fixed="free")
     exporting = threading.Semaphore(1)  # One export at a time: each can take a minute and a lot of space on a Pi.
     class Handler(BaseHTTPRequestHandler):
-        server_version = "MindfulFleet"
+        server_version = PRODUCT
         sys_version = ""
         protocol_version = "HTTP/1.1"
         timeout = 15
@@ -532,7 +710,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
         def _host_ok(self):
             """A-055: the Pis' reports carry the fleet token, so they're checked by that instead of their address."""
             path = self.path.split("?", 1)[0]
-            if path == "/api/report" or host_allowed(self.headers.get("Host"), allowed_hosts):
+            if path in ("/api/report", "/api/remote/join", "/api/remote/ask") or host_allowed(self.headers.get("Host"), allowed_hosts):
                 return True
             self.close_connection = True
             name = re.sub(r"[^a-z0-9.:\[\]-]", "", (self.headers.get("Host") or "").lower())[:80]
@@ -615,10 +793,10 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 passwords.sign_out(self._session())
                 return self._json(200, {"ok": True}, headers=[self._cookie("", 0)])
             if not passwords.has_password():
-                return self._json(409, {"error": "No password yet. Set one on the hub: sudo mindful-fleet password"})
+                return self._json(409, {"error": f"No password yet. Set one on the hub: sudo {COMMAND} password"})
             if passwords.unreadable():
                 return self._json(503, {"error": "The hub can't read its password file. "
-                                                 "On the hub, run: sudo mindful-fleet password"})
+                                                 f"On the hub, run: sudo {COMMAND} password"})
             if path == "/api/sign-in":
                 session, wait = passwords.sign_in(body.get("password"), address)
                 if session:
@@ -637,6 +815,151 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 return self._json(429, {"error": text, "wait": wait}, headers=[("Retry-After", str(wait))])
             return self._json(400, {"error": text})
 
+        def _update_all(self):
+            """Update all. It can only start the official update, so it needs signing in but not the Remote unlock (D-061)."""
+            if not self._signed_in():
+                self.close_connection = True
+                return self._refuse_signed_out()
+            if self._read_json(MAX_AUTH_BYTES) is None:
+                return None
+            try:
+                problem = updating.start(fleet.latest_version, fleet.versions())
+            except OSError:
+                return self._json(500, {"error": "couldn't save"})
+            return self._json(409, {"error": problem}) if problem else self._json(200, {"updating": updating.status()})
+
+        # ---------- remote actions (hub/remote.py) ----------
+
+        def _remote_ready(self):
+            """True when remote actions can be used on this hub at all; otherwise sends why not."""
+            if remote is None:
+                self._json(404, {"error": f"Remote actions aren't available on this hub. On the hub, run: sudo {COMMAND} update"})
+            elif passwords is None or not passwords.has_password():
+                self._json(409, {"error": "Remote actions need a dashboard password first. "
+                                          f"On the hub, run: sudo {COMMAND} password"})
+            else:
+                return True
+            return False
+
+        def _remote_get(self):
+            if self._remote_ready():
+                self._json(200, {**remote.status(), "unlocked": passwords.unlocked_seconds(self._session()),
+                                 "scheduled": schedules.status() if schedules else None})
+
+        def _remote_post(self, path):
+            """The dashboard's side. Everything except unlock and lock needs this browser to be unlocked."""
+            if not self._signed_in():
+                self.close_connection = True
+                return self._refuse_signed_out()
+            body = self._read_json(MAX_REMOTE_BYTES)
+            if body is None or not self._remote_ready():
+                return None
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "bad request"})
+            session, address = self._session(), self.client_address[0]
+            if path == "/api/remote/unlock":
+                wait = passwords.unlock(session, body.get("password"), address)
+                if wait == 0:
+                    return self._json(200, {"unlocked": passwords.unlocked_seconds(session)})
+                if wait:
+                    return self._json(429, {"error": "Too many wrong tries.", "wait": wait}, headers=[("Retry-After", str(wait))])
+                return self._json(403, {"error": "That password didn't work."})
+            if path == "/api/remote/lock":
+                passwords.lock(session)
+                return self._json(200, {"unlocked": 0})
+            if not passwords.unlocked_seconds(session):
+                return self._json(403, {"error": "Remote is locked. Unlock it with the dashboard password first.", "locked": True})
+            try:
+                if path == "/api/remote/allow":
+                    remote.allow(body.get("id"), body.get("code"))
+                elif path == "/api/remote/forget":
+                    remote.forget(body.get("id"))
+                    if schedules:
+                        schedules.forget_device(body.get("id"))
+                elif path in ("/api/remote/schedule", "/api/remote/unschedule"):
+                    return self._schedule(path, body, address)
+                elif body.get("action") in remote_actions.actions.PLUS_ONLY and not (plan and plan.current()["plus"]) \
+                        and (body.get("args") or {}).get("at") != "off":  # Turning it off always works.
+                    return self._json(403, {"error": "That's part of MindfulFleet Plus. Until Plus can be bought, the owner can "
+                                                     f"turn it on at the hub with: sudo {COMMAND} plan owner"})
+                else:
+                    return self._json(200, {"queued": remote.request(body.get("ids"), body.get("action"), body.get("args"),
+                                                                     fleet.names(), address)})
+            except remote_actions.RemoteError as error:
+                return self._json(error.status, {"error": str(error)})
+            except TypeError:  # An id that isn't text.
+                return self._json(400, {"error": "bad request"})
+            except OSError:
+                return self._json(500, {"error": "couldn't save that"})
+            return self._json(200, {"ok": True})
+
+        def _schedule(self, path, body, address):
+            """Scheduled actions (#52): Plus, and made or removed only while Remote is unlocked."""
+            if schedules is None:
+                return self._json(404, {"error": f"Scheduled actions aren't on this hub yet. On the hub, run: sudo {COMMAND} update"})
+            if path == "/api/remote/unschedule":
+                try:
+                    schedules.remove(body.get("id"))
+                except scheduling.ScheduleError as error:
+                    return self._json(409, {"error": str(error)})
+                return self._json(200, {"ok": True})
+            if not (plan and plan.current()["plus"]):
+                return self._json(403, {"error": "Scheduled actions are part of MindfulFleet Plus. Until Plus can be bought, the "
+                                                 f"owner can turn it on at the hub with: sudo {COMMAND} plan owner"})
+            try:
+                return self._json(200, {"schedule": schedules.add(body, f"{address}")})
+            except scheduling.ScheduleError as error:
+                return self._json(400, {"error": str(error)})
+
+        def _raw_body(self, limit):
+            """A Pi's message as raw bytes, or None after sending the refusal."""
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                length = 0
+            if not 0 < length <= limit or self.headers.get("Origin") is not None:  # Browsers never send these.
+                self.close_connection = True
+                self._json(400, {"error": "bad request"})
+                return None
+            return self.rfile.read(length)
+
+        def _remote_join(self):
+            supplied = self.headers.get("Authorization", "")
+            if not token or not hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode()):
+                self.close_connection = True
+                return self._json(401, {"error": "The fleet token doesn't match the hub's."})
+            raw = self._raw_body(MAX_AUTH_BYTES)
+            if raw is None or not self._remote_ready():
+                return None
+            try:
+                asked = json.loads(raw)
+                device, secret = asked["id"], asked["secret"]
+                name = fleet.names().get(device)
+            except (ValueError, KeyError, TypeError):
+                return self._json(400, {"error": "bad request"})
+            if name is None:
+                return self._json(409, {"error": "This computer isn't on the dashboard yet. Wait until its card shows, then try again."})
+            try:
+                return self._json(200, {"state": remote.ask_to_join(device, name, secret)})
+            except remote_actions.RemoteError as error:
+                return self._json(error.status, {"error": str(error)})
+
+        def _remote_ask(self):
+            """A Pi asking for work. Only the signature counts here; the answer is signed too."""
+            raw = self._raw_body(MAX_REMOTE_BYTES)
+            if raw is None:
+                return None
+            if remote is None or passwords is None or not passwords.has_password() or passwords.unreadable():
+                return self._json(403, {"error": "remote is off"})
+            try:
+                body, signature = remote.answer(self.headers.get("X-Fleet-Device"), self.headers.get("X-Fleet-Nonce"), raw,
+                                                self.headers.get("X-Fleet-Signature"))
+            except remote_actions.signing.Refused:
+                return self._json(403, {"error": "refused"})  # The same words for every reason, so a guesser learns nothing.
+            except OSError:
+                return self._json(500, {"error": "couldn't save"})
+            return self._send(200, body, headers=[("X-Fleet-Signature", signature)])
+
         def _discover(self):
             if not self._signed_in():
                 self.close_connection = True
@@ -646,7 +969,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             if passwords is not None and not passwords.has_password():
                 # Without a password anyone on the network, or a web page they open, could ask for this list.
                 return self._json(403, {"error": "Give the dashboard a password first. On the hub, run: "
-                                                 "sudo mindful-fleet password"})
+                                                 f"sudo {COMMAND} password"})
             try:
                 results = discovery.run(fleet.known_addresses())
             except Exception as error:  # noqa: BLE001 - always answer the browser
@@ -678,6 +1001,10 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             return False
 
         def _history_get(self, path, query):
+            if history is None:
+                self._history_refusal()
+                return None
+
             def one(name):
                 return (query.get(name) or [""])[0]
             now = time.time()
@@ -722,7 +1049,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 if passwords is not None and not passwords.has_password():
                     # Without a password, any web page the owner visits could start big exports.
                     return self._json(403, {"error": "Give the dashboard a password first. On the hub, run: "
-                                                     "sudo mindful-fleet password"})
+                                                     f"sudo {COMMAND} password"})
                 if every:
                     start = history_store.bucket_start(start, every)  # Hours start on the hour, days at midnight.
                 return self._export(ids, start, end, every, one("lows") == "1", kind)
@@ -767,7 +1094,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 self.send_response(200)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(size))
-                self.send_header("Content-Disposition", f'attachment; filename="MindfulFleet history {stamp}.{kind}"')
+                self.send_header("Content-Disposition", f'attachment; filename="{PRODUCT} history {stamp}.{kind}"')
                 self.send_header("Cache-Control", "no-store")
                 for name, value in SECURITY_HEADERS.items():
                     self.send_header(name, value)
@@ -811,7 +1138,7 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             names = fleet.names()
             if path == "/api/history/import" and passwords is not None and not passwords.has_password():
                 return self._json(403, {"error": "Give the dashboard a password first. On the hub, run: "
-                                                 "sudo mindful-fleet password"})
+                                                 f"sudo {COMMAND} password"})
             try:
                 if path == "/api/history/import":
                     known = {name: pi_id for pi_id, name in names.items()}
@@ -842,7 +1169,8 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 return self._refuse_signed_out()
             if path == "/api/fleet":
                 self._json(200, {**fleet.snapshot(), "password_set": bool(passwords and passwords.has_password()),
-                                 "plan": plan.current(), "history": self._history_status()})
+                                 "plan": plan.current(), "history": self._history_status(),
+                                 "updating": updating.status() if updating else None})
             elif path.startswith("/api/history/"):
                 self._history_get(path, urllib.parse.parse_qs(self.path.partition("?")[2]))
             elif path == "/api/history":
@@ -855,6 +1183,14 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                     self._json(200, found)
             elif path == "/api/layout":
                 self._json(200, fleet.load_layout())
+            elif path == "/api/remote":
+                self._remote_get()
+            elif path == "/api/computers":
+                try:
+                    self._json(200, {"computers": fleet.load_computers()})
+                except (OSError, ValueError):
+                    self._json(500, {"error": "The saved list of computers can't be read. On the hub, check computers.json "
+                                              "in the MindfulFleet data folder."})
             elif path == "/healthz":
                 self._json(200, {"ok": True, "version": VERSION})
             elif path in STATIC_FILES:
@@ -865,6 +1201,20 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
 
         do_HEAD = do_GET
 
+        def _computers_put(self):
+            body = self._read_json(MAX_COMPUTERS_BYTES)
+            if body is None:
+                return None
+            try:
+                computers = clean_computers(body)
+            except ValueError as error:
+                return self._json(400, {"error": str(error)})
+            try:
+                fleet.save_computers(computers)
+            except OSError:
+                return self._json(500, {"error": "couldn't save"})
+            return self._json(200, {"computers": computers})
+
         def do_PUT(self):
             if not self._host_ok():
                 return None
@@ -874,6 +1224,11 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                     self.close_connection = True
                     return self._refuse_signed_out()
                 return self._history_put()
+            if self.path == "/api/computers":
+                if not self._signed_in():
+                    self.close_connection = True
+                    return self._refuse_signed_out()
+                return self._computers_put()
             if self.path != "/api/layout":
                 self.close_connection = True
                 return self._json(404, {"error": "not found"})
@@ -899,6 +1254,15 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
             # Read errors close the connection, since the body may be unread.
             if passwords is not None and self.path in ("/api/sign-in", "/api/sign-out", "/api/password"):
                 return self._auth_post(self.path)
+            if updating is not None and self.path == "/api/update-all":
+                return self._update_all()
+            if self.path == "/api/remote/join":
+                return self._remote_join()
+            if self.path == "/api/remote/ask":
+                return self._remote_ask()
+            if self.path in ("/api/remote/unlock", "/api/remote/lock", "/api/remote/allow", "/api/remote/forget", "/api/remote/do",
+                             "/api/remote/schedule", "/api/remote/unschedule"):
+                return self._remote_post(self.path)
             if discovery is not None and self.path == "/api/discover":
                 return self._discover()
             if self.path in ("/api/history/markers", "/api/history/import"):
@@ -929,7 +1293,8 @@ def make_handler(fleet, token, static_dir=DASHBOARD_DIR, passwords=None, discove
                 return self._json(507, {"error": "fleet is full"})
             if history is not None and plan.current()["plus"]:
                 history.add(report)
-            self._json(200, {"ok": True})
+            target = updating.heard(report["id"], report["reporter_version"]) if updating else None
+            self._json(200, {"ok": True, **({"update": target} if target else {})})
 
     return Handler
 
@@ -1034,7 +1399,7 @@ def run_demo(fleet, stop, history=None):
 
 def set_password_here(passwords, parser, ask=getpass.getpass):
     if passwords is None:
-        parser.error("set MINDFUL_FLEET_STATE so the hub knows where to keep the password")
+        parser.error(f"set {SETTINGS_PREFIX}STATE so the hub knows where to keep the password")
     print(f"Choose the dashboard password. At least {auth.MIN_LENGTH} characters; a short sentence works well.")
     print("Nothing shows on screen while you type.")
     for _ in range(3):
@@ -1053,21 +1418,35 @@ def set_password_here(passwords, parser, ask=getpass.getpass):
     return 1
 
 
+def checked_state_path(text):
+    """The state file, only inside the flavor's state folder (or the system's temporary folder, for trying the hub out).
+    Every other file the hub keeps sits beside it, so this keeps them all where they belong."""
+    real = os.path.realpath(text)
+    home = os.path.realpath(FLAVOR["state_dir"]) + os.sep
+    scratch = os.path.realpath(tempfile.gettempdir()) + os.sep
+    if real.endswith(".json") and (real.startswith(home) or real.startswith(scratch)):
+        return real
+    raise SystemExit(f"The state file has to be a .json file inside {FLAVOR['state_dir']}. "
+                     f"Set {SETTINGS_PREFIX}STATE in the hub's settings, or run: sudo {COMMAND} update")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run the MindfulFleet hub and dashboard.")
-    parser.add_argument("--host", default=os.environ.get("MINDFUL_FLEET_HOST", "0.0.0.0"))  # noqa: S104 - the Pis on the network report to it
-    parser.add_argument("--port", type=int, default=int(os.environ.get("MINDFUL_FLEET_PORT", DEFAULT_PORT)))
-    parser.add_argument("--state", default=os.environ.get("MINDFUL_FLEET_STATE"),
+    parser = argparse.ArgumentParser(description=f"Run the {PRODUCT} hub and dashboard.")
+    parser.add_argument("--host", default=setting("HOST", "0.0.0.0"))  # noqa: S104 - the Pis on the network report to it
+    parser.add_argument("--port", type=int, default=int(setting("PORT", DEFAULT_PORT)))
+    parser.add_argument("--state", default=setting("STATE"),
                         help="file that remembers your Pis between restarts")
     parser.add_argument("--demo", action="store_true", help="show a pretend fleet on this computer only")
     parser.add_argument("--no-update-check", action="store_true",
-                        default=os.environ.get("MINDFUL_FLEET_UPDATE_CHECK", "on") == "off",
+                        default=setting("UPDATE_CHECK", "on") == "off",
                         help="don't ask GitHub for the latest version")
     parser.add_argument("--set-password", action="store_true",
-                        help="choose the dashboard password (use: sudo mindful-fleet password)")
+                        help=f"choose the dashboard password (use: sudo {COMMAND} password)")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
-    token = os.environ.get("MINDFUL_FLEET_TOKEN")
+    if args.state:
+        args.state = checked_state_path(args.state)
+    token = setting("TOKEN")
     passwords = auth.Auth(Path(args.state).with_name("password.json")) if args.state and not args.demo else None
 
     if args.set_password:
@@ -1076,7 +1455,7 @@ def main(argv=None):
     if args.demo:
         args.host, args.state, token = "127.0.0.1", None, None
     elif not token:
-        parser.error("set the MINDFUL_FLEET_TOKEN environment variable, or use --demo")
+        parser.error(f"set the {SETTINGS_PREFIX}TOKEN environment variable, or use --demo")
 
     fleet = Fleet(args.state)
     if not args.demo:
@@ -1087,7 +1466,12 @@ def main(argv=None):
     stop = threading.Event()
     finder = (lambda known: discover.demo_results()) if args.demo else discover.find_pis
     if args.demo:
-        history, plan = history_store.HistoryStore(None), plans.Plan(fixed="demo")
+        plan = plans.Plan(fixed="demo")
+        history = history_store.HistoryStore(None) if history_store else None
+    elif history_store is None:
+        plan, history = plans.Plan(), None
+        print(f"History is off: the Plus pack (packs/plus) isn't on this hub. Run sudo {COMMAND} update to put it back.",
+              file=sys.stderr, flush=True)
     else:
         where = Path(args.state).with_name("history.db") if args.state else None
         plan = plans.Plan()
@@ -1098,9 +1482,26 @@ def main(argv=None):
             print(f"History is off: couldn't open {where} ({error}). Move that file aside and restart the hub "
                   "to start History afresh.", file=sys.stderr, flush=True)
             history = None
-    allowed = allowed_hosts_setting(os.environ.get("MINDFUL_FLEET_ALLOWED_HOSTS")) + own_names()
+    remote = None
+    if remote_actions is not None and not args.demo and args.state:
+        # The remote keys and the schedules always live in the flavor's own state folder, never in a folder named on
+        # the command line: they're what lets the hub act on computers.
+        remote = remote_actions.Remote(Path(FLAVOR["state_dir"]), hub_id=updates.own_id())
+        if remote.broken:
+            print(remote.broken, file=sys.stderr, flush=True)
+    updating = None
+    if args.state and not args.demo:
+        updating = updates.UpdateAll(Path(args.state).with_name("update-all.json"), VERSION, updates.own_id(),
+                                     f"/run/{HUB_SERVICE}/update")
+    allowed = allowed_hosts_setting(setting("ALLOWED_HOSTS")) + own_names()
+    scheduled = None
+    if remote is not None and args.state and not args.demo:
+        scheduled = scheduling.Schedules(Path(FLAVOR["state_dir"]) / "schedules.json", remote, fleet.names,
+                                         plus=lambda: plan.current()["plus"])
+        if scheduled.broken:
+            print(scheduled.broken, file=sys.stderr, flush=True)
     handler = make_handler(fleet, token, passwords=passwords, discovery=discover.Discovery(finder), allowed_hosts=allowed,
-                           history=history, plan=plan)
+                           history=history, plan=plan, remote=remote, updating=updating, schedules=scheduled)
     server = ThreadingHTTPServer((args.host, args.port), handler)
     server.daemon_threads = True
 
@@ -1122,7 +1523,7 @@ def main(argv=None):
                 except OSError as error:
                     print(f"Couldn't save state: {error}", file=sys.stderr, flush=True)
         threading.Thread(target=keep_saving, daemon=True).start()
-        if not args.no_update_check:
+        if not args.no_update_check and RELEASE_VERSION_URL:
             threading.Thread(target=check_latest_version, args=(fleet, stop), daemon=True).start()
 
     def keep_history():
@@ -1134,9 +1535,35 @@ def main(argv=None):
     if history is not None:
         threading.Thread(target=keep_history, daemon=True).start()
 
-    print(f"MindfulFleet {VERSION} dashboard: http://{args.host}:{args.port}/", flush=True)
+    alerting = None
+    if args.state and not args.demo:
+        senders, problems = alerts.senders_from(os.environ)
+        for problem in problems:
+            print(problem, file=sys.stderr, flush=True)
+        if senders:
+            alerting = alerts.Alerts(senders, plus=lambda: plan.current()["plus"], level=setting("ALERT_LEVEL", "bad"))
+
+    def keep_alerting():
+        while not stop.wait(30):
+            try:
+                alerting.check(fleet.snapshot())
+            except Exception as error:  # noqa: BLE001 - alerts must keep watching after any one bad check
+                print(f"Couldn't check for alerts: {error!r}", file=sys.stderr, flush=True)
+    if alerting is not None:
+        threading.Thread(target=keep_alerting, daemon=True).start()
+
+    def keep_schedules():
+        while not stop.wait(20):
+            try:
+                scheduled.tick()
+            except Exception as error:  # noqa: BLE001 - the schedules must keep going after any one bad minute
+                print(f"Couldn't run the schedules: {error!r}", file=sys.stderr, flush=True)
+    if scheduled is not None:
+        threading.Thread(target=keep_schedules, daemon=True).start()
+
+    print(f"{PRODUCT} {VERSION} dashboard: http://{args.host}:{args.port}/", flush=True)
     if passwords and not passwords.has_password():
-        print("No dashboard password yet. Set one with: sudo mindful-fleet password", flush=True)
+        print(f"No dashboard password yet. Set one with: sudo {COMMAND} password", flush=True)
     server.serve_forever()
     try:
         fleet.save()

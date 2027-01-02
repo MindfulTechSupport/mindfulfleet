@@ -35,5 +35,28 @@ Persistent=true
 WantedBy=timers.target
 UNIT
 
+# "Update all" on the dashboard: the hub or the reporter (neither is root) leaves a request file, and this starts the
+# updater. The file only means "now": what gets installed is always the official release.
+cat > /etc/systemd/system/mindful-fleet-update-now.path <<'UNIT'
+[Unit]
+Description=Start a MindfulFleet update when the dashboard asks for one
+
+[Path]
+PathExists=/run/mindful-fleet-hub/update
+PathExists=/run/mindful-fleet-reporter/update
+
+[Install]
+WantedBy=paths.target
+UNIT
+cat > /etc/systemd/system/mindful-fleet-update-now.service <<'UNIT'
+[Unit]
+Description=MindfulFleet update, asked for on the dashboard
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/rm -f /run/mindful-fleet-hub/update /run/mindful-fleet-reporter/update
+ExecStart=/usr/local/bin/mindful-fleet update --asked
+UNIT
+
 systemctl daemon-reload
-systemctl enable --now mindful-fleet-update.timer >/dev/null 2>&1
+systemctl enable --now mindful-fleet-update.timer mindful-fleet-update-now.path >/dev/null 2>&1

@@ -19,12 +19,22 @@
   const MONTH_FIRST = ["US", "PH", "FM", "MH", "PW", "BZ"];
   const YEAR_FIRST = ["CN", "JP", "KR", "TW", "HU", "LT", "SE", "MN", "CA"];
   const TWELVE_HOUR = ["US", "CA", "AU", "NZ", "IN", "PH", "PK", "BD", "EG", "SA", "MY", "MX", "CO"];
+  // How numbers are written: 1.234,5 or 1 234,5. Everyone else: 1,234.5.
+  const DOT_THOUSANDS = ["DE", "AT", "NL", "BE", "ES", "IT", "GR", "PT", "SI", "HR", "DK", "BR", "TR", "ID"];
+  const SPACE_THOUSANDS = ["FR", "FI", "SE", "NO", "PL", "CZ", "SK", "HU", "EE", "LV", "LT", "BG", "UA", "ZA"];
+  const SEPARATORS = { comma: [",", "."], dot: [".", ","], space: ["\u202f", ","] }; // A narrow space that never wraps.
+  // The first day of the week. Everyone else: Monday.
+  const SUNDAY_FIRST = ["US", "CA", "MX", "BR", "CO", "JP", "KR", "TW", "HK", "IN", "PH", "IL", "ZA", "SA", "SG"];
+  const SATURDAY_FIRST = ["EG", "AE", "JO", "KW", "QA"];
+  const WEEK_START = { sun: 0, mon: 1, sat: 6 };
   const CHOICES = {
     units: ["metric", "imperial"],
     dates: ["auto", "mdy", "dmy", "ymd"],
     clock: ["auto", "12", "24"],
     sizes: ["binary", "decimal"],
     speed: ["bytes", "bits"],
+    numbers: ["auto", "comma", "dot", "space"],
+    week: ["auto", "mon", "sun", "sat"],
   };
   const TIMEZONE_RE = /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+){0,2}$/;
 
@@ -76,7 +86,14 @@
     const twelve = region.clock !== "auto" ? region.clock === "12" : TWELVE_HOUR.includes(country);
     const timeZone = region.timezone === "auto" ? undefined : region.timezone;
 
-    const number = (value, digits) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+    const numbers = region.numbers !== "auto" ? region.numbers
+      : DOT_THOUSANDS.includes(country) ? "dot" : SPACE_THOUSANDS.includes(country) ? "space" : "comma";
+    const week = region.week !== "auto" ? region.week
+      : SUNDAY_FIRST.includes(country) ? "sun" : SATURDAY_FIRST.includes(country) ? "sat" : "mon";
+    const [thousands, point] = SEPARATORS[numbers];
+    const styled = (format, value) => format.formatToParts(value)
+      .map((part) => (part.type === "group" ? thousands : part.type === "decimal" ? point : part.value)).join("");
+    const number = (value, digits = 0) => styled(new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }), value);
     const temp = (celsius) => (fahrenheit ? celsius * 9 / 5 + 32 : celsius);
     // A difference between two temperatures: 20 °C cooler is 36 °F cooler, never 68.
     const tempChange = (celsius) => (fahrenheit ? celsius * 9 / 5 : celsius);
@@ -108,6 +125,27 @@
       return withTime ? `${day}, ${time(seconds)}` : day;
     }
 
+    // Seconds since midnight, and the day of the week, on the clock this screen uses.
+    function dayParts(seconds) {
+      const found = {};
+      const pieces = new Intl.DateTimeFormat("en-US", {
+        timeZone, weekday: "short", hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23",
+      }).formatToParts(new Date(seconds * 1000));
+      for (const piece of pieces) found[piece.type] = piece.value;
+      return { day: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(found.weekday),
+        since: (Number(found.hour) % 24) * 3600 + Number(found.minute) * 60 + Number(found.second) };
+    }
+
+    /* Midnight at the start of the week that holds this moment. */
+    function weekStart(seconds) {
+      const now = dayParts(seconds);
+      const back = (now.day - WEEK_START[week] + 7) % 7;
+      const guess = Math.floor(seconds) - now.since - back * 86400;
+      // If the clocks changed since then, the guess is an hour off: 1 AM, or 11 PM the day before.
+      const off = dayParts(guess).since;
+      return off > 43200 ? guess + 86400 - off : guess - off;
+    }
+
     function size(bytes) {
       if (bytes == null) return "";
       const step = region.sizes === "decimal" ? 1000 : 1024;
@@ -130,7 +168,7 @@
     }
 
     function money(amount, digits) {
-      return new Intl.NumberFormat("en-US", { style: "currency", currency: region.currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount);
+      return styled(new Intl.NumberFormat("en-US", { style: "currency", currency: region.currency, minimumFractionDigits: digits, maximumFractionDigits: digits }), amount);
     }
 
     // The hub writes temperatures into its sentences in °C ("It's running warm at 72°C."); show them in the chosen unit.
@@ -139,7 +177,7 @@
       return String(text).replace(/(-?\d+(?:\.\d+)?)\s?°C/g, (whole, value) => `${Math.round(temp(Number(value)))}°F`);
     }
 
-    return { region, fahrenheit, tempUnit, temp, tempChange, number, time, date, size, speed, money, words };
+    return { region, fahrenheit, tempUnit, temp, tempChange, number, numbers, week, weekStart, time, date, size, speed, money, words };
   }
 
   window.MF_REGION = { clean, guess, forCountry, make, countryOf, CHOICES, CURRENCIES, CURRENCY_OF, EURO, FAHRENHEIT };

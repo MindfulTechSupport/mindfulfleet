@@ -27,14 +27,16 @@ def a_report():
 class HubRegionTests(unittest.TestCase):
     def test_known_choices_kept(self):
         given = {"country": "DE", "units": "imperial", "currency": "EUR", "dates": "ymd", "clock": "24",
-                 "timezone": "Europe/Berlin", "sizes": "decimal", "speed": "bits"}
+                 "timezone": "Europe/Berlin", "sizes": "decimal", "speed": "bits", "numbers": "space", "week": "sat"}
         self.assertEqual(hub.clean_layout({"region": given})["region"], given)
 
     def test_anything_else_falls_back(self):
         cleaned = hub.clean_region({"country": "de", "units": "kelvin", "currency": "<b>", "dates": 3, "clock": None,
-                                    "timezone": "../../etc/passwd", "sizes": [], "speed": "bauds", "extra": "dropped"})
+                                    "timezone": "../../etc/passwd", "sizes": [], "speed": "bauds", "numbers": 5, "week": "someday",
+                                    "extra": "dropped"})
         self.assertEqual(cleaned, {"country": "", "units": "metric", "currency": "USD", "dates": "auto", "clock": "auto",
-                                   "timezone": "auto", "sizes": "binary", "speed": "bytes"})
+                                   "timezone": "auto", "sizes": "binary", "speed": "bytes", "numbers": "auto",
+                                   "week": "auto"})
         self.assertEqual(hub.clean_region({"timezone": "A" * 41})["timezone"], "auto")
 
     def test_not_set_stays_not_set(self):
@@ -115,6 +117,13 @@ const out = {
   binary: us.size(64 * 1024 ** 3), decimal: R.make({ sizes: "decimal" }).size(64 * 1024 ** 3),
   bits: R.make({ speed: "bits" }).speed(1.5 * 1024 ** 2), bytes: us.speed(1.5 * 1024 ** 2),
   usd: us.money(0.456, 3), eur: de.money(1.5, 2),
+  numbers: [us, de, R.make({ country: "FR" }), R.make({ country: "US", numbers: "dot" })].map((f) => f.number(1234.5, 1)),
+  whole: us.number(1234.6), eurBig: de.money(1234.5, 2),
+  weeks: ["US", "DE", "EG"].map((country) => R.make({ country }).week), weekPicked: R.make({ country: "US", week: "mon" }).week,
+  // Denver: the clocks went back on Sunday Nov 1, 2026 and forward on Sunday Mar 8, 2026.
+  weekStarts: [["sun", Date.UTC(2026, 10, 4, 18)], ["sun", Date.UTC(2026, 2, 11, 18)], ["mon", Date.UTC(2026, 11, 31, 18)],
+    ["sun", Date.UTC(2026, 11, 27, 7)]]
+    .map(([week, at]) => new Date(R.make({ week, timezone: "America/Denver" }).weekStart(at / 1000) * 1000).toISOString()),
   badZone: R.clean({ timezone: "Mars/Olympus_Mons" }).timezone,
 };
 console.log(JSON.stringify(out));
@@ -151,13 +160,29 @@ class DashboardConversionTests(unittest.TestCase):
         self.assertEqual(self.out["clock12"], "2:30 PM")
         self.assertEqual(self.out["denver"], "7:30 AM")
 
+    def test_number_style(self):
+        self.assertEqual(self.out["numbers"], ["1,234.5", "1.234,5", "1\u202f234,5", "1.234,5"])
+        self.assertEqual((self.out["whole"], self.out["eurBig"]), ("1,235", "€1.234,50"))
+
+    def test_first_day_of_the_week(self):
+        self.assertEqual((self.out["weeks"], self.out["weekPicked"]), (["sun", "mon", "sat"], "mon"))
+        self.assertEqual(self.out["weekStarts"], ["2026-11-01T06:00:00.000Z", "2026-03-08T07:00:00.000Z",
+                                                  "2026-12-28T07:00:00.000Z", "2026-12-27T07:00:00.000Z"])
+
+    def test_every_number_on_screen_follows_the_style(self):
+        app = (ROOT / "hub" / "dashboard" / "app.js").read_text()
+        self.assertNotIn("toLocaleString()", app)
+        for line in app.splitlines():  # Only drawing coordinates may stay plain.
+            if ".toFixed(" in line:
+                self.assertTrue("x(t).toFixed" in line or "history.length - 1" in line, line)
+
     def test_sizes_speeds_and_money(self):
         self.assertEqual(self.out["binary"], "64.0 GB")
         self.assertEqual(self.out["decimal"], "68.7 GB")
         self.assertEqual(self.out["bits"], "12.6 Mbps")
         self.assertEqual(self.out["bytes"], "1.5 MB/s")
         self.assertEqual(self.out["usd"], "$0.456")
-        self.assertEqual(self.out["eur"], "€1.50")
+        self.assertEqual(self.out["eur"], "€1,50")
         self.assertEqual(self.out["badZone"], "auto")
 
 

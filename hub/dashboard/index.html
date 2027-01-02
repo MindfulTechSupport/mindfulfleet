@@ -61,9 +61,10 @@
           <input id="height" type="range" min="250" max="1250" step="1" value="1250">
           <span id="height-value" class="slider-value"></span>
         </label>
-        <label class="size"><span>Controls size</span>
-          <input id="controls" type="range" min="50" max="150" step="1" value="100">
-          <span id="controls-value" class="slider-value"></span>
+        <label class="size typed"><span>Controls size</span>
+          <input id="controls" type="text" inputmode="numeric" maxlength="4" autocomplete="off" value="100" aria-describedby="controls-range">
+          <span aria-hidden="true">%</span>
+          <span id="controls-range" class="slider-value" role="status">Type 50 to 150, then press Enter. Normal is 100.</span>
         </label>
         <label class="size pick price"><span id="price-label">Electricity price per kWh</span>
           <input id="price" type="number" min="0" max="10" step="0.001" inputmode="decimal" placeholder="0.152">
@@ -74,7 +75,9 @@
           <label class="size pick"><span>Region</span><select id="region-country"></select></label>
           <label class="size pick"><span>Units</span><select id="region-units"></select></label>
           <label class="size pick"><span>Money</span><select id="region-currency"></select></label>
+          <label class="size pick"><span>Numbers</span><select id="region-numbers"></select></label>
           <label class="size pick"><span>Dates</span><select id="region-dates"></select></label>
+          <label class="size pick"><span>Week starts on</span><select id="region-week"></select></label>
           <label class="size pick"><span>Clock</span><select id="region-clock"></select></label>
           <label class="size pick"><span>Time zone</span><select id="region-timezone"></select></label>
           <label class="size pick"><span>Storage sizes</span><select id="region-sizes"></select></label>
@@ -99,6 +102,17 @@
           </form>
           <button id="sign-out" type="button">Sign out</button>
         </details>
+        <details id="remote" class="rows account find-pis">
+          <summary>Remote</summary>
+          <p class="help">Buttons that make a Pi do something. A Pi takes part only after you turn remote on at that Pi and allow it here.</p>
+          <form id="remote-unlock" class="change-password" hidden>
+            <label>Dashboard password <input id="remote-password" type="password" autocomplete="current-password" maxlength="200" required></label>
+            <button type="submit">Unlock for 15 minutes</button>
+          </form>
+          <p id="remote-open" hidden><span id="remote-left"></span> <button id="remote-lock" class="small" type="button">Lock now</button></p>
+          <p id="remote-message" class="auth-message" role="status" aria-live="polite"></p>
+          <div id="remote-lists"></div>
+        </details>
         <details id="find-pis" class="rows account find-pis">
           <summary>Find my Pis</summary>
           <p class="help">Lists the Raspberry Pis on the hub's network, including ones not on this dashboard yet. It knocks once on each address and changes nothing. Takes a few seconds.</p>
@@ -119,7 +133,9 @@
             <dt><code>sudo mindful-fleet tidy</code></dt><dd>Free up space. It shows what it would clear and asks first.</dd>
             <dt><code>sudo mindful-fleet wifi-watchdog on</code> (or <code>off</code>, <code>status</code>)</dt><dd>Reconnect Wi-Fi by itself when this Pi loses the router.</dd>
             <dt><code>mindful-fleet pool-test</code> (or <code>pool-test name:port</code>)</dt><dd>Check the mining pool answers from this Pi, and whether its port is encrypted. Changes nothing.</dd>
+            <dt><code>sudo mindful-fleet remote on</code> (or <code>off</code>, <code>status</code>)</dt><dd>Let the dashboard's Remote buttons work on this Pi. Off unless you turn it on.</dd>
             <dt><code>sudo mindful-fleet plan owner</code> (or <code>free</code>, <code>status</code>)</dt><dd>On the hub: turn the paid features on for your own fleet.</dd>
+            <dt><code>sudo mindful-fleet alerts phone</code> <em>ntfy address</em> (or <code>email</code> <em>you@example.com</em>)</dt><dd>On the hub (Plus): get a phone push or an email when a computer needs help now or goes offline. Then <code>alerts test</code> to check; <code>alerts level warn</code> for more, <code>alerts off</code> to stop.</dd>
           </dl>
         </details>
         <form id="new-group" class="new-group" hidden>
@@ -137,6 +153,15 @@
     </div>
     <section id="history-view" class="history-view" aria-label="History" hidden></section>
     <div id="fleet"></div>
+    <section id="computers" class="computers" aria-labelledby="computers-title">
+      <div class="group-head">
+        <h2 id="computers-title">Windows and Mac computers</h2>
+        <button id="computers-add" type="button" hidden>Add a computer</button>
+      </div>
+      <p class="help">Connect opens your own RustDesk app at that computer's screen. RustDesk is a separate, independent app: install it on both computers first.</p>
+      <p id="computers-message" class="auth-message" role="status" aria-live="polite"></p>
+      <div id="computers-list" class="fleet"></div>
+    </section>
   </main>
   <footer class="foot">
     <p id="version-bar" class="version-bar" role="status" hidden></p>
@@ -144,6 +169,8 @@
   </footer>
   <script src="/palettes.js"></script>
   <script src="/region.js"></script>
+  <script src="/computers.js"></script>
+  <script src="/remote.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

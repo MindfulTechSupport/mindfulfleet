@@ -12,6 +12,8 @@ FAN_EXPECTED_ABOVE = 60  # A Pi 5's fan can rest when cool, so 0 RPM is only odd
 CORE_BUSY_PERCENT = 50
 MEM_WARN, MEM_BAD = 85, 95
 DISK_WARN, DISK_BAD = 80, 90
+IOWAIT_WARN = 30  # Percent of the time waiting on disks: a drive or its USB adapter struggling.
+BATTERY_WARN, BATTERY_BAD = 20, 10
 
 # Bits reported by `vcgencmd get_throttled`.
 UNDERVOLT_NOW = 1 << 0
@@ -106,6 +108,43 @@ def assess_fan(fan, percent, temp, fan_max_rpm):
     return OK, "Resting", 0, None
 
 
+def assess_checks(checks):
+    """Return (level, issues) from the system checks: drives, RAID, failed services, updates, reboot, battery."""
+    if not checks:
+        return OK, []
+    issues = []
+    for disk in checks.get("disks") or ():
+        if disk.get("read_only"):
+            issues.append((BAD, f"Its drive {disk['name']} has gone read-only. That usually means the drive or its USB adapter "
+                                "is failing: copy off what matters, then check the cable and the power supply."))
+        elif disk.get("errors"):
+            issues.append((WARN, f"Its drive {disk['name']} has had {disk['errors']} read or write errors since it started."))
+    for raid in checks.get("raid") or ():
+        if raid["state"] in ("degraded", "inactive"):
+            issues.append((BAD, f"RAID {raid['name']} is {raid['state']}: a drive has dropped out. Replace it soon."))
+        elif raid["state"] == "rebuilding":
+            issues.append((WARN, f"RAID {raid['name']} is rebuilding. Leave it switched on until it's done."))
+    failed = checks.get("failed") or []
+    if failed:
+        more = f" and {len(failed) - 3} more" if len(failed) > 3 else ""
+        issues.append((WARN, f"{'A service has' if len(failed) == 1 else f'{len(failed)} services have'} failed: "
+                             f"{', '.join(failed[:3])}{more}."))
+    security = (checks.get("updates") or {}).get("security")
+    if security:
+        issues.append((WARN, f"{security} security update{'s are' if security > 1 else ' is'} waiting to be installed."))
+    if checks.get("reboot"):
+        issues.append((WARN, "It needs a restart to finish installing updates."))
+    if (checks.get("iowait") or 0) >= IOWAIT_WARN:
+        issues.append((WARN, f"It spends {_whole(checks['iowait'])}% of its time waiting on its drive. "
+                             "The drive or its USB adapter may be struggling."))
+    battery = checks.get("battery") or {}
+    if battery.get("status") == "discharging" and battery.get("percent") is not None:
+        level = _band(-battery["percent"], -BATTERY_WARN, -BATTERY_BAD)
+        if level != OK:
+            issues.append((level, f"Its battery is down to {_whole(battery['percent'])}% and it isn't plugged in."))
+    return (_worst(*(level for level, _ in issues)) if issues else OK), issues
+
+
 def assess(report, age_seconds, fan_max_rpm=0):
     """Return the health summary shown on a card."""
     issues = []
@@ -147,7 +186,10 @@ def assess(report, age_seconds, fan_max_rpm=0):
         ups_level = WARN
         issues.append((WARN, f"Its UPS is running on battery: {left}{minutes}."))
 
-    status = _worst(temp_level, fan_level, speed_level, power_level, mem_level, disk_level, ups_level)
+    checks_level, checks_issues = assess_checks(report.get("checks"))
+    issues.extend(checks_issues)
+
+    status = _worst(temp_level, fan_level, speed_level, power_level, mem_level, disk_level, ups_level, checks_level)
 
     online = age_seconds < OFFLINE_AFTER_SECONDS
     if not online:
@@ -166,6 +208,7 @@ def assess(report, age_seconds, fan_max_rpm=0):
         "cpu": assess_cpu(report.get("cpu_per_core")),
         "memory": {"level": mem_level, "percent": mem_pct},
         "disk": {"level": disk_level, "percent": disk_pct},
+        "checks": {"level": checks_level},
     }
 
 

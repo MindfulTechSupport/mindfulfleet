@@ -15,7 +15,8 @@ const ROWS = [
   ["top", "Busiest program"], ["memory", "Memory"], ["swap", "Swap"], ["storage", "Storage"],
   ["diskio", "Storage speed"], ["network", "Network"], ["wifi", "Wi-Fi"], ["sensor", "Power sensors"],
   ["history", "24-hour chart"], ["averages", "Averages"],
-  ["uptime", "Running for"], ["system", "System"], ["kernel", "Kernel memory"], ["ups", "UPS"], ["connect", "Connect (SSH)"],
+  ["uptime", "Running for"], ["system", "System"], ["kernel", "Kernel memory"], ["ups", "UPS"],
+  ["drives", "Drives"], ["checks", "System checks"], ["battery", "Battery"], ["temps", "More temperatures"], ["connect", "Connect (SSH)"],
 ];
 const WINDOWS = [["5m", "5m", "5 minutes"], ["15m", "15m", "15 minutes"], ["30m", "30m", "30 minutes"], ["1h", "1h", "1 hour"], ["24h", "24h", "24 hours"]];
 const SHARED_KEYS = ["order", "groups", "members", "hidden", "price", "region"];
@@ -29,14 +30,14 @@ const expanded = new Set(); // Cards opened one by one, in this browser only.
 const collapsed = new Set(); // Cards closed one by one while "Expand all" is on.
 const HISTORY_REFRESH_MS = 60000;
 const HISTORY_METRICS = [
-  ["temp", "Temperature", "°C", (v) => v.toFixed(1)],
-  ["hashrate", "Hashrate", "H/s", (v) => Math.round(v).toLocaleString()],
-  ["watts", "Power use", "W", (v) => v.toFixed(1)],
+  ["temp", "Temperature", "°C", (v) => fmt.number(v, 1)],
+  ["hashrate", "Hashrate", "H/s", (v) => fmt.number(v)],
+  ["watts", "Power use", "W", (v) => fmt.number(v, 1)],
   ["cpu", "CPU", "%", (v) => Math.round(v)],
-  ["fan", "Fan", "RPM", (v) => Math.round(v).toLocaleString()],
+  ["fan", "Fan", "RPM", (v) => fmt.number(v)],
   ["memory", "Memory", "%", (v) => Math.round(v)],
-  ["clock", "Clock", "GHz", (v) => (v / 1000).toFixed(2)],
-  ["sensor_watts", "Sensor", "W", (v) => v.toFixed(1)],
+  ["clock", "Clock", "GHz", (v) => fmt.number(v / 1000, 2)],
+  ["sensor_watts", "Sensor", "W", (v) => fmt.number(v, 1)],
 ];
 const historyCache = {}; // Per computer: { data, fetched, loading }.
 const chartChoice = {}; // Per computer: which reading its chart shows.
@@ -45,6 +46,10 @@ const FULL_HEIGHT = 1250; // The slider's top end means "fit all", with no scrol
 const layout = loadLayout();
 // Region and units (region.js): readings arrive as °C, bytes and world time; only what this screen shows changes.
 let fmt = window.MF_REGION.make(layout.region, navigator.language);
+window.MindfulClock = (seconds) => fmt.date(seconds, true); // For the Remote log (remote.js).
+// The time zone schedules run in (remote.js): the one picked under Region and units, or this device's own.
+window.MindfulZone = () => (layout.region && layout.region.timezone && layout.region.timezone !== "auto"
+  ? layout.region.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone);
 let regionNote = "";
 let arranging = false;
 let dragging = null;
@@ -152,7 +157,7 @@ function rate(bytesPerSecond) {
 }
 
 function ghz(mhz) {
-  return `${(mhz / 1000).toFixed(2)} GHz`;
+  return `${fmt.number(mhz / 1000, 2)} GHz`;
 }
 
 function average(values) {
@@ -186,16 +191,16 @@ function versionBelow(version, target) {
 
 function hashes(value) {
   if (value == null) return "—";
-  if (value >= 1e6) return `${(value / 1e6).toFixed(2)} MH/s`;
-  if (value >= 1e4) return `${(value / 1e3).toFixed(1)} kH/s`;
-  return `${Math.round(value).toLocaleString()} H/s`;
+  if (value >= 1e6) return `${fmt.number(value / 1e6, 2)} MH/s`;
+  if (value >= 1e4) return `${fmt.number(value / 1e3, 1)} kH/s`;
+  return `${fmt.number(value)} H/s`;
 }
 
 function energy(watts) {
   const kwhPerDay = watts * 24 / 1000;
   const perDay = kwhPerDay * (layout.price || 0);
   const cost = layout.price ? `, ${fmt.money(perDay, perDay < 1 ? 3 : 2)} a day` : "";
-  return `about ${kwhPerDay.toFixed(2)} kWh a day${cost}`;
+  return `about ${fmt.number(kwhPerDay, 2)} kWh a day${cost}`;
 }
 
 function wifiWords(dbm) {
@@ -207,16 +212,16 @@ function wifiWords(dbm) {
 
 const AVERAGE_ROWS = [
   ["cpu", "CPU %", (v) => Math.round(v)],
-  ["clock", "Clock GHz", (v) => (v / 1000).toFixed(2)],
-  ["load", "Load", (v) => v.toFixed(2)],
+  ["clock", "Clock GHz", (v) => fmt.number(v / 1000, 2)],
+  ["load", "Load", (v) => fmt.number(v, 2)],
   ["temp", "Temp °C", (v) => Math.round(v)],
   ["slowed", "Slowed %", (v) => Math.round(v)],
-  ["watts", "Power W", (v) => v.toFixed(1)],
-  ["hashrate", "Hashrate H/s", (v) => (v >= 10000 ? `${(v / 1000).toFixed(1)}k` : Math.round(v))],
-  ["sensor_watts", "Sensor W", (v) => v.toFixed(1)],
-  ["fan", "Fan RPM", (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : Math.round(v))],
+  ["watts", "Power W", (v) => fmt.number(v, 1)],
+  ["hashrate", "Hashrate H/s", (v) => (v >= 10000 ? `${fmt.number(v / 1000, 1)}k` : Math.round(v))],
+  ["sensor_watts", "Sensor W", (v) => fmt.number(v, 1)],
+  ["fan", "Fan RPM", (v) => (v >= 1000 ? `${fmt.number(v / 1000, 1)}k` : Math.round(v))],
   ["memory", "Memory %", (v) => Math.round(v)],
-  ["volts", "Input V", (v) => v.toFixed(2)],
+  ["volts", "Input V", (v) => fmt.number(v, 2)],
   ["net_in", "Net in KB/s", (v) => Math.round(v / 1024)],
   ["net_out", "Net out KB/s", (v) => Math.round(v / 1024)],
   ["disk_read", "Read KB/s", (v) => Math.round(v / 1024)],
@@ -403,17 +408,17 @@ function readings(pi) {
   };
   const cores = h.cpu.total;
 
-  row("fan", "Fan", text(h.fan, pi.fan_max_rpm ? `fastest seen ${pi.fan_max_rpm.toLocaleString()} RPM` : ""));
+  row("fan", "Fan", text(h.fan, pi.fan_max_rpm ? `fastest seen ${fmt.number(pi.fan_max_rpm)} RPM` : ""));
   if (h.fan.percent != null) row("fan", "Fan effort", meter(h.fan.percent, h.fan.percent >= 100 ? "warn" : "", `${h.fan.percent}%`, "of full power", "How hard the board is driving the fan"));
   row("speed", "Speed", text(h.speed));
   row("power", "Power", text(h.power));
   if (h.power.volts != null) {
     const position = (h.power.volts - LOW_VOLTS) / (HIGH_VOLTS - LOW_VOLTS) * 100;
     const advice = h.power.level === "ok" ? "" : powerAdvice(pi.model);
-    row("power", "Input voltage", meter(position, "", `${h.power.volts.toFixed(2)} V`,
+    row("power", "Input voltage", meter(position, "", `${fmt.number(h.power.volts, 2)} V`,
       `${Math.round(h.power.volts / NOMINAL_VOLTS * 100)}% of the 5 V a Pi expects${advice ? `. ${advice}` : ""}`));
   }
-  if (pi.core_volts != null) row("power", "Core voltage", el("dd", "", `${pi.core_volts.toFixed(3)} V`));
+  if (pi.core_volts != null) row("power", "Core voltage", el("dd", "", `${fmt.number(pi.core_volts, 3)} V`));
   if (pi.hashrate != null) {
     const best = Math.max(pi.hashrate_max || 0, pi.hashrate);
     const parts = [];
@@ -421,10 +426,10 @@ function readings(pi) {
     if (pi.mining_threads != null) parts.push(`${pi.mining_threads} of ${cores || "?"} cores mining`);
     const mining = meter(best ? pi.hashrate / best * 100 : null, "", hashes(pi.hashrate), `of ${hashes(best)} best 15-min`, "Best 15-minute average seen since the hub started tracking");
     for (const part of parts) mining.appendChild(el("small", "detail", part));
-    if (pi.board_watts) mining.appendChild(el("small", "detail", `${(pi.hashrate / pi.board_watts).toFixed(1)} H/s per watt`));
+    if (pi.board_watts) mining.appendChild(el("small", "detail", `${fmt.number(pi.hashrate / pi.board_watts, 1)} H/s per watt`));
     if (pi.shares_total) {
       const level = pi.shares_good / pi.shares_total < 0.98 ? "detail warn-text" : "detail";
-      mining.appendChild(el("small", level, `${pi.shares_good.toLocaleString()} of ${pi.shares_total.toLocaleString()} shares accepted`));
+      mining.appendChild(el("small", level, `${fmt.number(pi.shares_good)} of ${fmt.number(pi.shares_total)} shares accepted`));
     }
     row("mining", "Mining", mining);
     if (pi.pool) {
@@ -445,7 +450,7 @@ function readings(pi) {
     }
   }
   if (pi.board_watts != null) {
-    row("watts", "Power use", text({ level: "", text: `${pi.board_watts.toFixed(1)} W` }, energy(pi.board_watts)));
+    row("watts", "Power use", text({ level: "", text: `${fmt.number(pi.board_watts, 1)} W` }, energy(pi.board_watts)));
   }
   if (cores) {
     row("cpu", "CPU", meter(h.cpu.average, "", `${Math.round(h.cpu.average)}%`, `${h.cpu.busy} of ${cores} cores in use`));
@@ -456,11 +461,11 @@ function readings(pi) {
   }
   if (pi.top_process) {
     const used = pi.top_process_cpu / 100;
-    row("top", "Busiest program", text({ level: "", text: pi.top_process }, cores ? `using ${used.toFixed(2)} of ${cores} cores` : `${pi.top_process_cpu}% of one core`));
+    row("top", "Busiest program", text({ level: "", text: pi.top_process }, cores ? `using ${fmt.number(used, 2)} of ${cores} cores` : `${pi.top_process_cpu}% of one core`));
   }
   if (pi.load_avg.length && cores) {
     const one = pi.load_avg[0];
-    row("load", "Load", meter(one / cores * 100, "", one.toFixed(2), `of ${cores} cores`, "How many tasks are running or waiting. Equal to the core count means fully busy"));
+    row("load", "Load", meter(one / cores * 100, "", fmt.number(one, 2), `of ${cores} cores`, "How many tasks are running or waiting. Equal to the core count means fully busy"));
   }
   row("memory", "Memory", meter(h.memory.percent, h.memory.level, `${Math.round(h.memory.percent)}%`, `${bytes(pi.mem_used)} of ${bytes(pi.mem_total)} usable`));
   if (pi.swap_total) {
@@ -475,8 +480,8 @@ function readings(pi) {
     row("wifi", "Wi-Fi", meter(strength, pi.wifi_dbm < -75 ? "warn" : "", `${pi.wifi_dbm} dBm`, `${wifiWords(pi.wifi_dbm)} signal`, "Closer to 0 dBm is stronger. -90 dBm is barely usable"));
   }
   for (const sensor of pi.sensors || []) {
-    const parts = [sensor.volts != null && `${sensor.volts.toFixed(2)} V`, sensor.amps != null && `${sensor.amps.toFixed(2)} A`].filter(Boolean);
-    row("sensor", sensor.label, text({ level: "", text: sensor.watts != null ? `${sensor.watts.toFixed(1)} W` : parts.join(", ") || "No reading" },
+    const parts = [sensor.volts != null && `${fmt.number(sensor.volts, 2)} V`, sensor.amps != null && `${fmt.number(sensor.amps, 2)} A`].filter(Boolean);
+    row("sensor", sensor.label, text({ level: "", text: sensor.watts != null ? `${fmt.number(sensor.watts, 1)} W` : parts.join(", ") || "No reading" },
       [sensor.watts != null && parts.join(", "), sensor.chip && `${sensor.chip.toUpperCase()} sensor`].filter(Boolean).join(", ")));
   }
   if (pi.net_rx_bps != null) {
@@ -508,6 +513,7 @@ function readings(pi) {
       pi.ups.runtime_s != null && `about ${Math.round(pi.ups.runtime_s / 60)} min on battery`, pi.ups.load != null && `load ${Math.round(pi.ups.load)}%`].filter(Boolean);
     row("ups", "UPS", text({ level, text: state }, `${pi.ups.name}: ${parts.join(", ")}`));
   }
+  if (pi.checks) systemChecks(pi.checks, row, text);
   if (pi.ip) row("connect", "Connect", sshBox(pi.ip));
   const parts = [facts];
   if (pi.cpu_per_core.length && shown("cores")) parts.push(coreGrid(pi));
@@ -518,6 +524,42 @@ function readings(pi) {
   }
   return parts;
 
+}
+
+const DRIVE_KINDS = { usb: "USB drive", nvme: "NVMe drive", "sd card": "SD card", disk: "Drive" };
+
+/* Linux servers, laptops and drive health (the system-checks add-on): each drive, then one row of checks. */
+function systemChecks(checks, row, text) {
+  for (const disk of checks.disks) {
+    const level = disk.read_only ? "bad" : disk.errors ? "warn" : "";
+    const state = disk.read_only ? "Gone read-only" : disk.errors ? `${fmt.number(disk.errors)} read or write errors` : "No errors seen";
+    const parts = [disk.model, disk.size != null && bytes(disk.size), disk.bridge && `through ${disk.bridge}`, disk.driver && `driver ${disk.driver}`];
+    row("drives", `${DRIVE_KINDS[disk.kind] || "Drive"} ${disk.name}`, text({ level, text: state }, parts.filter(Boolean).join(", ")));
+  }
+  const notes = checks.raid.map((raid) => [raid.state === "ok" ? "" : raid.state === "rebuilding" ? "warn" : "bad",
+    `RAID ${raid.name}: ${raid.state}${raid.members ? ` (${raid.members} drives working)` : ""}`]);
+  if (checks.failed) notes.push(checks.failed.length ? ["warn", `Failed: ${checks.failed.join(", ")}`] : ["", "No failed services"]);
+  if (checks.updates && checks.updates.pending != null) {
+    const { pending, security } = checks.updates;
+    notes.push([security ? "warn" : "", pending ? `${pending} update${pending === 1 ? "" : "s"} waiting${security ? `, ${security} for security` : ""}` : "Up to date"]);
+  }
+  if (checks.reboot) notes.push(["warn", "Needs a restart to finish installing updates"]);
+  if (checks.iowait != null) notes.push([checks.iowait >= 30 ? "warn" : "", `Waiting on its drives ${fmt.number(checks.iowait, 1)}% of the time`]);
+  if (notes.length) {
+    const worst = notes.some(([level]) => level === "bad") ? "bad" : notes.some(([level]) => level === "warn") ? "warn" : "";
+    const dd = el("dd", worst);
+    for (const [level, words] of notes) dd.appendChild(el("div", level, words));
+    row("checks", "System checks", dd);
+  }
+  const battery = checks.battery;
+  if (battery && battery.percent != null) {
+    const low = battery.status === "discharging" && battery.percent <= 20;
+    const wear = battery.health != null ? `, holds ${Math.round(battery.health)}% of what it did new` : "";
+    row("battery", "Battery", meter(battery.percent, low ? (battery.percent <= 10 ? "bad" : "warn") : "", `${Math.round(battery.percent)}%`, `${battery.status}${wear}`));
+  }
+  if (checks.temps.length) {
+    row("temps", "More temperatures", el("dd", "", checks.temps.map((t) => `${t.label} ${Math.round(fmt.temp(t.c))}${fmt.tempUnit}`).join(" · ")));
+  }
 }
 
 function isOpen(id) {
@@ -694,9 +736,9 @@ function gauge({ label, value, unit, percent, level = "", limit }) {
 }
 
 function compactHashes(value) {
-  if (value >= 1e6) return [(value / 1e6).toFixed(2), "MH/s"];
-  if (value >= 1e4) return [(value / 1e3).toFixed(1), "kH/s"];
-  return [Math.round(value).toLocaleString(), "H/s"];
+  if (value >= 1e6) return [fmt.number(value / 1e6, 2), "MH/s"];
+  if (value >= 1e4) return [fmt.number(value / 1e3, 1), "kH/s"];
+  return [fmt.number(value), "H/s"];
 }
 
 /* The headline readings, shared by the Gauges and Wide looks. Each has a value, a fill and its limit. */
@@ -714,22 +756,22 @@ function keyReadings(pi) {
     add("mining", { key: "hashrate", label: "Hashrate", value, unit, percent: best ? pi.hashrate / best * 100 : 0, limit: `best ${hashes(best)}` });
     if (pi.board_watts) {
       const perWatt = pi.hashrate / pi.board_watts;
-      add("mining", { key: "hpw", label: "Per watt", value: perWatt.toFixed(1), unit: "H/s/W", percent: perWatt / PER_WATT_SCALE * 100, limit: `of ${PER_WATT_SCALE} H/s/W scale` });
+      add("mining", { key: "hpw", label: "Per watt", value: fmt.number(perWatt, 1), unit: "H/s/W", percent: perWatt / PER_WATT_SCALE * 100, limit: `of ${PER_WATT_SCALE} H/s/W scale` });
     }
   }
   if (pi.board_watts != null) {
-    add("watts", { key: "watts", label: "Power use", value: pi.board_watts.toFixed(1), unit: "W", percent: pi.board_watts / POWER_SCALE_WATTS * 100, limit: `of ${POWER_SCALE_WATTS} W scale` });
+    add("watts", { key: "watts", label: "Power use", value: fmt.number(pi.board_watts, 1), unit: "W", percent: pi.board_watts / POWER_SCALE_WATTS * 100, limit: `of ${POWER_SCALE_WATTS} W scale` });
   }
   if (h.cpu.total) {
     add("cpu", { key: "cpu", label: "CPU", value: Math.round(h.cpu.average), unit: "%", percent: h.cpu.average, limit: `${h.cpu.busy} of ${h.cpu.total} cores in use` });
   }
   const mhz = average(pi.cpu_mhz);
   if (mhz != null && pi.cpu_max_mhz) {
-    add("clock", { key: "clock", label: "Clock", value: (mhz / 1000).toFixed(2), unit: "GHz", percent: mhz / pi.cpu_max_mhz * 100, limit: `of ${ghz(pi.cpu_max_mhz)}` });
+    add("clock", { key: "clock", label: "Clock", value: fmt.number(mhz / 1000, 2), unit: "GHz", percent: mhz / pi.cpu_max_mhz * 100, limit: `of ${ghz(pi.cpu_max_mhz)}` });
   }
   if (pi.fan_rpm != null && (pi.fan_rpm > 0 || pi.fan_max_rpm)) {
     const percent = h.fan.percent ?? (pi.fan_max_rpm ? pi.fan_rpm / pi.fan_max_rpm * 100 : 0);
-    add("fan", { key: "fan", label: "Fan", value: pi.fan_rpm >= 1000 ? (pi.fan_rpm / 1000).toFixed(1) : pi.fan_rpm, unit: pi.fan_rpm >= 1000 ? "k RPM" : "RPM", percent, level: h.fan.level, limit: h.fan.percent != null ? `${h.fan.percent}% effort` : h.fan.text });
+    add("fan", { key: "fan", label: "Fan", value: pi.fan_rpm >= 1000 ? fmt.number(pi.fan_rpm / 1000, 1) : pi.fan_rpm, unit: pi.fan_rpm >= 1000 ? "k RPM" : "RPM", percent, level: h.fan.level, limit: h.fan.percent != null ? `${h.fan.percent}% effort` : h.fan.text });
   }
   if (h.memory.percent != null) {
     add("memory", { key: "memory", label: "Memory", value: Math.round(h.memory.percent), unit: "%", percent: h.memory.percent, level: h.memory.level, limit: `of ${bytes(pi.mem_total)}` });
@@ -738,7 +780,7 @@ function keyReadings(pi) {
     add("storage", { key: "storage", label: "Storage", value: Math.round(h.disk.percent), unit: "%", percent: h.disk.percent, level: h.disk.level, limit: `of ${bytes(pi.disk_total)}` });
   }
   if (h.power.volts != null) {
-    add("power", { key: "volts", label: "Input", value: h.power.volts.toFixed(2), unit: "V", percent: (h.power.volts - LOW_VOLTS) / (HIGH_VOLTS - LOW_VOLTS) * 100, level: h.power.level, limit: h.power.text });
+    add("power", { key: "volts", label: "Input", value: fmt.number(h.power.volts, 2), unit: "V", percent: (h.power.volts - LOW_VOLTS) / (HIGH_VOLTS - LOW_VOLTS) * 100, level: h.power.level, limit: h.power.text });
   }
   return list;
 }
@@ -977,18 +1019,18 @@ function showFleetPower() {
     const rate = miners.reduce((sum, pi) => sum + pi.hashrate, 0);
     const measured = miners.filter((pi) => pi.board_watts);
     const ratio = measured.length
-      ? `, ${(measured.reduce((s, pi) => s + pi.hashrate, 0) / measured.reduce((s, pi) => s + pi.board_watts, 0)).toFixed(1)} H/s per watt`
+      ? `, ${fmt.number(measured.reduce((s, pi) => s + pi.hashrate, 0) / measured.reduce((s, pi) => s + pi.board_watts, 0), 1)} H/s per watt`
       : "";
     parts.push(`Fleet hashrate: ${hashes(rate)} from ${miners.length} miner${miners.length === 1 ? "" : "s"}${ratio}.`);
   }
   if (powered.length) {
     const total = powered.reduce((sum, pi) => sum + pi.board_watts, 0);
-    parts.push(`Fleet power: ${total.toFixed(1)} W across ${powered.length} computer${powered.length === 1 ? "" : "s"}, ${energy(total)}. Measured by each board, not counting fans or USB devices.`);
+    parts.push(`Fleet power: ${fmt.number(total, 1)} W across ${powered.length} computer${powered.length === 1 ? "" : "s"}, ${energy(total)}. Measured by each board, not counting fans or USB devices.`);
   }
   const sensed = online.flatMap((pi) => pi.sensors || []).filter((s) => s.watts != null);
   if (sensed.length) {
     const extra = sensed.reduce((sum, s) => sum + s.watts, 0);
-    parts.push(`Power sensors: ${extra.toFixed(1)} W more from ${sensed.length} sensor${sensed.length === 1 ? "" : "s"}.`);
+    parts.push(`Power sensors: ${fmt.number(extra, 1)} W more from ${sensed.length} sensor${sensed.length === 1 ? "" : "s"}.`);
   }
   const cooling = coolingAdvice(online);
   if (cooling) parts.push(cooling);
@@ -1133,8 +1175,7 @@ async function refresh() {
       return;
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const { pis, version: hubVersion, latest_version: latest, password_set: passwordSet, plan: planNow, history: info } = await response.json();
-    showVersion(hubVersion, latest);
+    const { pis, version: hubVersion, latest_version: latest, password_set: passwordSet, plan: planNow, history: info, updating } = await response.json();
     setUpAccount(!!passwordSet);
     if (planNow && planNow.plus !== plan.plus) {
       plan = planNow;
@@ -1149,6 +1190,7 @@ async function refresh() {
     historyInfo = info || null;
     latestPis = pis;
     latestVersion = latest;
+    showVersion(hubVersion, latest, updating);
     connection.hidden = true;
     document.getElementById("empty").hidden = pis.length > 0;
     document.getElementById("summary").textContent = pis.length ? headline(pis) : "Your fleet is empty.";
@@ -1345,6 +1387,8 @@ function setUpRegion() {
       ...(Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : []).map((zone) => [zone, zone])],
     sizes: [["binary", "Like Linux tools (1 GB = 1,024 MB)"], ["decimal", "Like the box (1 GB = 1,000 MB)"]],
     speed: [["bytes", "MB/s (bytes)"], ["bits", "Mbps (bits)"]],
+    numbers: [["auto", "Like my region"], ["comma", "1,234.5"], ["dot", "1.234,5"], ["space", "1 234,5"]],
+    week: [["auto", "Like my region"], ["mon", "Monday"], ["sun", "Sunday"], ["sat", "Saturday"]],
   };
   const show = () => {
     const region = R.clean(layout.region);
@@ -1362,7 +1406,8 @@ function setUpRegion() {
       // A new country brings its own units and money; the clock, dates, time zone and sizes stay as chosen.
       layout.region = key === "country"
         ? R.clean({ ...region, ...(select.value ? R.forCountry(select.value) : R.guess(navigator.language)), country: select.value,
-          dates: region.dates, clock: region.clock, timezone: region.timezone, sizes: region.sizes, speed: region.speed })
+          dates: region.dates, clock: region.clock, timezone: region.timezone, sizes: region.sizes, speed: region.speed,
+          numbers: region.numbers, week: region.week })
         : R.clean({ ...region, [key]: select.value });
       show();
       useRegion();
@@ -1372,13 +1417,46 @@ function setUpRegion() {
   show();
 }
 
-function showVersion(version, latest) {
+function updateWords(updating) {
+  if (updating.phase === "first") return `Updating to ${updating.target}: ${updating.first} goes first. The others start once it's back and well.`;
+  if (updating.phase === "rest") {
+    const done = updating.pis.filter((pi) => pi.state === "done").length;
+    return `Updating to ${updating.target}: ${done} of ${updating.pis.length} done.`;
+  }
+  if (updating.phase === "hub") return `Updating to ${updating.target}: the hub is last. This page may stop for a minute.`;
+  return updating.text;
+}
+
+function showVersion(version, latest, updating) {
   const bar = document.getElementById("version-bar");
   if (!version) return;
-  bar.textContent = !latest ? `MindfulFleet ${version}`
-    : versionBelow(version, latest) ? `MindfulFleet ${version} · ${latest} is available. Each computer installs it at its next update check, or run sudo mindful-fleet update on it.`
-      : `MindfulFleet ${version} · Up to date`;
+  const running = updating && ["first", "rest", "hub"].includes(updating.phase);
+  const behind = latest && (versionBelow(version, latest) || latestPis.some((pi) => versionBelow(pi.reporter_version, latest)));
+  const words = running ? `MindfulFleet ${version} · ${updateWords(updating)}`
+    : `MindfulFleet ${version}${!latest ? "" : behind ? ` · ${latest} is available.` : " · Up to date"}`
+      + (updating && updating.phase === "stopped" ? ` ${updating.text}` : "");
+  if (bar.dataset.words !== words) { // Rebuilt only on a change, so a click is never lost under the pointer.
+    bar.dataset.words = words;
+    bar.replaceChildren(el("span", "", words));
+    if (behind && !running) bar.append(" ", updateAllButton());
+  }
   bar.hidden = false;
+}
+
+function updateAllButton() {
+  const update = button("Update all", "Update every computer to the newest version, one first", async () => {
+    update.disabled = true;
+    try {
+      const { ok, status, data } = await sendJson("/api/update-all", {});
+      if (status === 401) signedOut();
+      else if (!ok) toast(data.error || "That didn't work. Try again in a moment.");
+    } catch {
+      toast("Can't reach the hub. Check it's switched on, then try again.");
+    }
+    update.disabled = false;
+    void refresh();
+  });
+  return update;
 }
 
 /* #70: an eye button next to every password box, to see what you typed. */
@@ -1493,11 +1571,28 @@ function setUpTools() {
     ["width", (v) => `${v}px`],
     ["size", (v) => `${v}%`],
     ["height", (v) => (v >= FULL_HEIGHT ? "Fit all" : `${v}px`)],
-    ["controls", (v) => `${v}%`],
   ];
   const panel = document.getElementById("settings");
   const scaleControls = () => { panel.style.fontSize = `${layout.controls}%`; };
   scaleControls();
+  // Typed, not a slider: this resizes the panel it sits in, so a slider moves away from under the pointer.
+  const controls = document.getElementById("controls");
+  const controlsRange = document.getElementById("controls-range");
+  const controlsHelp = controlsRange.textContent;
+  controls.value = layout.controls;
+  controls.addEventListener("change", () => {
+    const typed = controls.value.replace("%", "").trim();
+    if (/^\d+$/.test(typed)) {
+      const wanted = Number(typed);
+      layout.controls = Math.min(150, Math.max(50, wanted));
+      controlsRange.textContent = wanted === layout.controls ? controlsHelp : `It goes from 50 to 150, so this is set to ${layout.controls}.`;
+      saveLayout();
+      scaleControls();
+    } else {
+      controlsRange.textContent = "Type a whole number from 50 to 150.";
+    }
+    controls.value = layout.controls;
+  });
   panel.open = layout.settingsOpen !== false;
   panel.addEventListener("toggle", () => {
     layout.settingsOpen = panel.open;
@@ -1512,8 +1607,7 @@ function setUpTools() {
       layout[key] = Number(input.value);
       label.textContent = describe(layout[key]);
       saveLayout();
-      if (key === "controls") scaleControls();
-      else render();
+      render();
     });
     const name = input.parentElement.firstElementChild.textContent.trim().toLowerCase();
     input.before(stepButton(input, -1, `Make ${name} smaller`));
@@ -1704,6 +1798,7 @@ function start() {
     void refresh();
     if (!refreshTimer) refreshTimer = setInterval(refresh, REFRESH_MS);
   };
+  void window.MindfulComputers.load();
   if (started) {
     keepRefreshing();
     return;
@@ -1740,26 +1835,26 @@ let historyInfo = null; // From the hub: settings per Pi, space used, limits.
 const customEvery = new Set(); // Cards (or "all") showing the Custom interval boxes.
 const HISTORY_COLORS = 6;
 const VIEW_METRICS = [
-  ["temp", "Temperature", "°C", (v) => v.toFixed(1)],
-  ["hashrate", "Hashrate", "H/s", (v) => Math.round(v).toLocaleString()],
-  ["per_watt", "Hashes per watt", "H/s/W", (v) => v.toFixed(1)],
-  ["watts", "Power use", "W", (v) => v.toFixed(2)],
-  ["fan", "Fan", "RPM", (v) => Math.round(v).toLocaleString()],
+  ["temp", "Temperature", "°C", (v) => fmt.number(v, 1)],
+  ["hashrate", "Hashrate", "H/s", (v) => fmt.number(v)],
+  ["per_watt", "Hashes per watt", "H/s/W", (v) => fmt.number(v, 1)],
+  ["watts", "Power use", "W", (v) => fmt.number(v, 2)],
+  ["fan", "Fan", "RPM", (v) => fmt.number(v)],
   ["slowed", "Time slowed down", "%", (v) => Math.round(v)],
-  ["clock", "Clock", "GHz", (v) => (v / 1000).toFixed(2)],
+  ["clock", "Clock", "GHz", (v) => fmt.number(v / 1000, 2)],
   ["cpu", "CPU", "%", (v) => Math.round(v)],
   ["memory", "Memory", "%", (v) => Math.round(v)],
-  ["load", "Load", "", (v) => v.toFixed(2)],
-  ["volts", "Input voltage", "V", (v) => v.toFixed(2)],
+  ["load", "Load", "", (v) => fmt.number(v, 2)],
+  ["volts", "Input voltage", "V", (v) => fmt.number(v, 2)],
   ["wifi", "Wi-Fi signal", "dBm", (v) => Math.round(v)],
-  ["sensor_watts", "Sensor power", "W", (v) => v.toFixed(2)],
+  ["sensor_watts", "Sensor power", "W", (v) => fmt.number(v, 2)],
   ["net_in", "Network in", "", (v) => rate(v)],
   ["net_out", "Network out", "", (v) => rate(v)],
   ["disk_read", "Disk reads", "", (v) => rate(v)],
   ["disk_write", "Disk writes", "", (v) => rate(v)],
 ];
 const COMPARE_ROWS = ["temp", "hashrate", "per_watt", "watts", "fan", "slowed", "clock", "cpu"];
-const RANGES = [["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"],
+const RANGES = [["1", "Last 24 hours"], ["week", "This week so far"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"],
   ["365", "Last year"], ["1095", "Last 3 years"], ["custom", "Pick dates"]];
 const view = { open: false, ids: null, reading: "temp", range: "7", from: "", to: "", data: null, markers: [], compare: null, message: "" };
 
@@ -1895,6 +1990,7 @@ function rangeTimes() {
     const to = view.to ? new Date(`${view.to}T00:00`).getTime() / 1000 + 86400 : now;
     return [Math.floor(from), Math.min(Math.floor(to), now + 86400)];
   }
+  if (view.range === "week") return [Math.min(fmt.weekStart(now), now - 60), now];
   return [now - Number(view.range) * 86400, now];
 }
 
@@ -2088,7 +2184,7 @@ function compareBox() {
       const sign = diff > 0 ? "+" : diff < 0 ? "−" : "";
       // A temperature difference converts without the +32: 20 °C cooler is 36 °F cooler.
       change = key === "temp" ? `${sign}${fmt.number(fmt.tempChange(Math.abs(diff)), 1)} ${unit}` : `${sign}${format(Math.abs(diff))} ${unit}`.trim();
-      if (Math.abs(before) > 1e-9 && ["hashrate", "per_watt", "watts", "fan"].includes(key)) change += ` (${sign}${Math.abs(diff / before * 100).toFixed(1)}%)`;
+      if (Math.abs(before) > 1e-9 && ["hashrate", "per_watt", "watts", "fan"].includes(key)) change += ` (${sign}${fmt.number(Math.abs(diff / before * 100), 1)}%)`;
     }
     row.appendChild(el("td", "", change));
     table.appendChild(row);

@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / "hub")]
+sys.path[:0] = [str(ROOT / "packs" / "plus"), str(ROOT / "hub")]
 
 import history_store as hs  # noqa: E402
 import mindful_fleet_hub as hub  # noqa: E402

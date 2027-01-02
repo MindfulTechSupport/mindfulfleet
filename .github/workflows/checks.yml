@@ -44,6 +44,17 @@ jobs:
       - name: Every test (standard library only, like the Pis)
         run: python3 -B -m unittest discover -s tests -v
 
+  link:
+    name: The Link - real tunnels through a relay
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch the pinned Nebula programs and check their fingerprints
+        run: python3 -B -m engine.link.program "$RUNNER_TEMP/link"
+      - name: A hub and two devices that can only meet through a relay
+        run: sudo FLEET_LINK_PROGRAMS="$RUNNER_TEMP/link" python3 -B -m unittest tests.test_link_tunnel -v
+
   style:
     name: Style and mistakes - Python, shell scripts, dashboard
     runs-on: ubuntu-latest

@@ -17,6 +17,7 @@ MIN_LENGTH = 10
 MAX_LENGTH = 200
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_SESSIONS = 64
+UNLOCK_SECONDS = 15 * 60  # How long remote buttons stay unlocked after the password is typed again.
 FREE_TRIES = 5  # Wrong guesses allowed from one address before it has to wait.
 MAX_WAIT_SECONDS = 300
 FORGET_MISSES_AFTER = 3600  # An address's wrong guesses are forgotten after an hour without one.
@@ -180,6 +181,7 @@ class Auth:
         self._lock = threading.Lock()
         self._hashing = threading.Lock()  # One hash at a time; others are told to come back, not queued.
         self._sessions = {}  # token -> expiry time
+        self._unlocked = {}  # token -> when its remote buttons lock again
         self._seen = None  # (file identity, record) of the last read
         self.guard = Guard(clock)
 
@@ -220,6 +222,7 @@ class Auth:
                 return
             if self._seen is not None:
                 self._sessions.clear()
+                self._unlocked.clear()
                 self.guard.clear()
             self._seen = (identity, record)
 
@@ -282,6 +285,36 @@ class Auth:
     def sign_out(self, token):
         with self._lock:
             self._sessions.pop(token, None)
+            self._unlocked.pop(token, None)
+
+    # Remote buttons need more than being signed in: the password again, for 15 minutes, in this browser only.
+
+    def unlock(self, token, password, address):
+        """Returns 0 when unlocked, None for a wrong password, or seconds to wait before another try."""
+        record = self._record()
+        if record is None or record is BROKEN or not self.session_ok(token):
+            return None
+        result = self._check(password, record, address)
+        if result is not True:
+            return result or self.guard.wait_seconds(address) or None
+        with self._lock:
+            now = self._clock()
+            self._unlocked = {t: until for t, until in self._unlocked.items() if until > now and t in self._sessions}
+            if token not in self._sessions:
+                return None  # Signed out while the password was being checked.
+            self._unlocked[token] = now + UNLOCK_SECONDS
+        return 0
+
+    def lock(self, token):
+        with self._lock:
+            self._unlocked.pop(token, None)
+
+    def unlocked_seconds(self, token):
+        """Seconds of remote use left in this browser; 0 when locked. Without a password it never unlocks."""
+        if self._record() in (None, BROKEN) or not self.session_ok(token):
+            return 0
+        with self._lock:
+            return max(0, int(self._unlocked.get(token, 0) - self._clock()))
 
     def change(self, current, new, address):
         """Returns (token for this browser, None) or (None, (problem text, seconds to wait))."""

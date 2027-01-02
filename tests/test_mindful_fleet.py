@@ -345,6 +345,12 @@ class HubTests(unittest.TestCase):
         self.assertEqual(self.post(old), 200)
         self.assertEqual(self.fleet_json()["pis"][0]["cpu_mhz"], [])
 
+    def test_controls_size_is_typed(self):
+        page = Path(ROOT, "hub", "dashboard", "index.html").read_text()
+        self.assertRegex(page, r'<input id="controls" type="text" inputmode="numeric"')
+        self.assertIn("Type 50 to 150", page)
+        self.assertNotIn('["controls", (v)', Path(ROOT, "hub", "dashboard", "app.js").read_text())
+
     def test_layout_saved_and_cleaned(self):
         def put(body, content_type="application/json"):
             request = urllib.request.Request(self.base + "/api/layout", data=json.dumps(body).encode(), method="PUT",
@@ -404,7 +410,7 @@ class HubTests(unittest.TestCase):
         self.assertEqual(self.fleet_json()["pis"][0]["health"]["status"], "ok")
 
     def test_dashboard_files_served_with_security_headers(self):
-        for path in ("/", "/app.js", "/style.css", "/palettes.js", "/region.js"):
+        for path in ("/", "/app.js", "/style.css", "/palettes.js", "/region.js", "/computers.js", "/remote.js"):
             with urllib.request.urlopen(self.base + path) as response:
                 self.assertEqual(response.status, 200)
                 self.assertIn("default-src 'self'", response.headers["Content-Security-Policy"])
@@ -1261,6 +1267,20 @@ class StateTests(unittest.TestCase):
             path = Path(folder) / "fleet.json"
             path.write_text("{broken")
             self.assertEqual(hub.Fleet(path).snapshot()["pis"], [])
+
+
+class StatePathTests(unittest.TestCase):
+    def test_the_state_file_stays_in_its_folder(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(hub.checked_state_path(f"{folder}/fleet.json"), os.path.realpath(f"{folder}/fleet.json"))
+        self.assertEqual(hub.checked_state_path("/var/lib/mindful-fleet/fleet.json"), os.path.realpath("/var/lib/mindful-fleet/fleet.json"))
+        source = (Path(hub.__file__)).read_text()
+        self.assertIn('remote_actions.Remote(Path(FLAVOR["state_dir"]),', source)  # Remote keys: the state folder only.
+        self.assertIn('scheduling.Schedules(Path(FLAVOR["state_dir"]) / "schedules.json",', source)
+        for bad in ("/etc/mindful-fleet/hub.env", "/etc/passwd.json", "/var/lib/mindful-fleet/../../etc/x.json", "fleet.txt"):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                hub.checked_state_path(bad)
 
 
 if __name__ == "__main__":
